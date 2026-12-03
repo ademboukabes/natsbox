@@ -26,14 +26,14 @@ Design principles
    when wrapping with outbox_transaction.
 
    If you need to use outbox_transaction inside an existing
-   `async with session.begin():` block, call tx._flush_events() manually
+   `async with session.begin():` block, call `await tx.flush_events()` manually
    and let the outer transaction commit.
 
 Trade-offs
 ----------
 - outbox_transaction always commits: simpler API, but means you can't stage
   multiple independent logical units then commit them all at once. For that
-  use case, instantiate OutboxTransaction directly and call _flush_events()
+  use case, instantiate OutboxTransaction directly and call flush_events()
   before your own commit.
 - No nested transaction support in V1: using outbox_transaction inside an
   already-begun SQLAlchemy transaction will cause a double-commit. Documented
@@ -159,7 +159,7 @@ class OutboxTransaction:
 
     # ── Internal ─────────────────────────────────────────────────────────────
 
-    async def _flush_events(self) -> None:
+    async def flush_events(self) -> None:
         """
         Add all staged OutboxEvent instances to the session.
 
@@ -170,6 +170,10 @@ class OutboxTransaction:
             self._session.add(event)
         # Keep the list in case of a re-flush after a savepoint rollback.
         # The session deduplicates by identity map.
+
+    # Backwards-compatible alias: documented as the manual escape hatch before
+    # flush_events() was made public.
+    _flush_events = flush_events
 
     @property
     def session(self) -> AsyncSession:
@@ -242,12 +246,12 @@ async def outbox_transaction(
         Do NOT use inside an existing `async with session.begin():` block.
         outbox_transaction will issue a commit that also commits the outer
         transaction. If you need composable transactions, call
-        `await tx._flush_events()` and manage the commit yourself.
+        `await tx.flush_events()` and manage the commit yourself.
     """
     tx = OutboxTransaction(session)
     try:
         yield tx
-        await tx._flush_events()
+        await tx.flush_events()
         await session.commit()
     except Exception:
         await session.rollback()
