@@ -62,26 +62,6 @@ try:
 except ImportError:
     _PROMETHEUS_AVAILABLE = False
 
-    from typing import Any
-
-    class _DummyMetric:
-        def __call__(self, *args: Any, **kwargs: Any) -> Any:
-            return self
-
-        def labels(self, *args: Any, **kwargs: Any) -> Any:
-            return self
-
-        def inc(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        def set(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        def observe(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-    Counter = Gauge = Histogram = start_http_server = _DummyMetric()  # type: ignore
-
 
 class OutboxMetrics:
     """
