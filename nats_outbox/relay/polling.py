@@ -261,58 +261,62 @@ class PollingRelay(BaseRelay):
         Permanent failure (retry_count >= max_retries):
             status → failed (dead-lettered)
         """
+        # Only the publish call belongs in the try: bookkeeping errors (e.g. a
+        # metrics failure) must never be mistaken for a failed publish.
         try:
             await self._publisher.publish(event)
+        except Exception as exc:
+            self._record_failure(event, exc)
+        else:
+            self._record_success(event)
 
-            # ── Success ────────────────────────────────────────────────────
-            now = datetime.now(tz=UTC)
-            event.status = "published"
-            event.published_at = now
+    def _record_success(self, event: OutboxEvent) -> None:
+        now = datetime.now(tz=UTC)
+        event.status = "published"
+        event.published_at = now
 
-            # Publish latency metric
+        if self._metrics:
+            latency = (now - event.created_at).total_seconds()
+            self._metrics.publish_latency_seconds.labels(subject=event.subject).observe(latency)
+            self._metrics.events_published_total.labels(subject=event.subject).inc()
+
+        logger.info(
+            "Published event_id=%s subject=%r (attempt %d)",
+            event.event_id,
+            event.subject,
+            event.retry_count + 1,
+        )
+
+    def _record_failure(self, event: OutboxEvent, exc: Exception) -> None:
+        event.retry_count += 1
+        event.last_error = _truncate(repr(exc), max_len=2000)
+
+        if event.retry_count >= self._settings.max_retries:
+            # Dead-letter: stop retrying, alert on this
+            event.status = "failed"
             if self._metrics:
-                latency = (now - event.created_at).total_seconds()
-                self._metrics.publish_latency_seconds.observe(latency)
-                self._metrics.events_published_total.labels(subject=event.subject).inc()
-
-            logger.info(
-                "Published event_id=%s subject=%r (attempt %d)",
+                self._metrics.events_failed_total.labels(subject=event.subject).inc()
+            logger.error(
+                "DEAD-LETTERED event_id=%s subject=%r after %d attempt(s). last_error=%r",
                 event.event_id,
                 event.subject,
-                event.retry_count + 1,
+                event.retry_count,
+                event.last_error,
             )
-
-        except Exception as exc:
-            # ── Failure ────────────────────────────────────────────────────
-            event.retry_count += 1
-            event.last_error = _truncate(repr(exc), max_len=2000)
-
-            if event.retry_count >= self._settings.max_retries:
-                # Dead-letter: stop retrying, alert on this
-                event.status = "failed"
-                if self._metrics:
-                    self._metrics.events_failed_total.labels(subject=event.subject).inc()
-                logger.error(
-                    "DEAD-LETTERED event_id=%s subject=%r after %d attempt(s). last_error=%r",
-                    event.event_id,
-                    event.subject,
-                    event.retry_count,
-                    event.last_error,
-                )
-            else:
-                # Transient failure: exponential backoff via scheduled_at
-                backoff = _backoff(event.retry_count)
-                event.scheduled_at = datetime.now(tz=UTC) + timedelta(seconds=backoff)
-                logger.warning(
-                    "Publish failed for event_id=%s subject=%r "
-                    "(attempt %d/%d). Retrying in %.1fs. error=%r",
-                    event.event_id,
-                    event.subject,
-                    event.retry_count,
-                    self._settings.max_retries,
-                    backoff,
-                    exc,
-                )
+        else:
+            # Transient failure: exponential backoff via scheduled_at
+            backoff = _backoff(event.retry_count)
+            event.scheduled_at = datetime.now(tz=UTC) + timedelta(seconds=backoff)
+            logger.warning(
+                "Publish failed for event_id=%s subject=%r "
+                "(attempt %d/%d). Retrying in %.1fs. error=%r",
+                event.event_id,
+                event.subject,
+                event.retry_count,
+                self._settings.max_retries,
+                backoff,
+                exc,
+            )
 
     # ── Cleanup ────────────────────────────────────────────────────────────
 

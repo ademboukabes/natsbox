@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 try:
     from prometheus_client import (  # pyright: ignore[reportMissingImports]
+        REGISTRY,
+        CollectorRegistry,
         Counter,
         Gauge,
         Histogram,
@@ -90,28 +92,45 @@ class OutboxMetrics:
     Use a module-level singleton or a DI container.
     """
 
-    def __init__(self, namespace: str = "outbox") -> None:
+    def __init__(
+        self,
+        namespace: str = "outbox",
+        registry: "CollectorRegistry | None" = None,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        namespace:
+            Prefix for all metric names.
+        registry:
+            Prometheus registry to register metrics in. Defaults to the global
+            REGISTRY; pass an isolated CollectorRegistry in tests.
+        """
         if not _PROMETHEUS_AVAILABLE:
             raise ImportError(
                 "prometheus-client is not installed. "
                 "Install it with: pip install nats-outbox[metrics]"
             )
+        registry = registry if registry is not None else REGISTRY
 
         self.events_pending = Gauge(
             f"{namespace}_events_pending",
             "Number of outbox events in status=pending",
+            registry=registry,
         )
 
         self.events_published_total = Counter(
             f"{namespace}_events_published_total",
             "Total number of events successfully published to NATS JetStream",
             ["subject"],
+            registry=registry,
         )
 
         self.events_failed_total = Counter(
             f"{namespace}_events_failed_total",
             "Total number of events dead-lettered (status=failed) after max retries",
             ["subject"],
+            registry=registry,
         )
 
         self.publish_latency_seconds = Histogram(
@@ -120,6 +139,7 @@ class OutboxMetrics:
             "Includes polling sleep time, retry delays, and JetStream ACK wait.",
             ["subject"],
             buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0],
+            registry=registry,
         )
 
         logger.info(

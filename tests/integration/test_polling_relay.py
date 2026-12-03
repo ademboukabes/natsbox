@@ -660,3 +660,46 @@ def test_backoff_jitter_stays_within_bounds() -> None:
                 f"_backoff({retry_count}) returned {result}, "
                 f"expected <= {upper} (base={base_value}, cap=300)"
             )
+
+
+# ── Test 11: Metrics do not interfere with publishing ─────────────────────────
+
+
+async def test_relay_records_metrics_on_publish(
+    session_factory: async_sessionmaker[AsyncSession],
+    publisher: NatsPublisher,
+    settings: OutboxSettings,
+    js: Any,
+) -> None:
+    """
+    With metrics enabled, a successful publish must be recorded as such:
+    the event is published cleanly (no retry, no last_error) and the
+    labelled counter and latency histogram are updated.
+    """
+    from prometheus_client import CollectorRegistry
+
+    from nats_outbox.observability.metrics import OutboxMetrics
+
+    subject = "test.metrics"
+    await ensure_stream(js, "TEST_METRICS", [subject])
+
+    async with session_factory() as session, outbox_transaction(session) as tx:
+        event_id = tx.publish_event(subject=subject, payload={"m": 1})
+
+    registry = CollectorRegistry()
+    metrics = OutboxMetrics(registry=registry)
+    relay = PollingRelay(session_factory, publisher, settings, metrics=metrics)
+    await run_relay_until_empty(relay)
+
+    async with session_factory() as session:
+        event = await get_event(session, event_id)
+
+    assert event is not None
+    assert event.status == "published"
+    assert event.retry_count == 0
+    assert event.last_error is None
+
+    labels = {"subject": subject}
+    assert registry.get_sample_value("outbox_events_published_total", labels) == 1.0
+    assert registry.get_sample_value("outbox_publish_latency_seconds_count", labels) == 1.0
+    assert registry.get_sample_value("outbox_events_pending") == 0.0
