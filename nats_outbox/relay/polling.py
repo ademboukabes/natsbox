@@ -94,7 +94,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..core.models import OutboxEvent
-from ..publishers.nats_publisher import NatsPublisher
+from ..publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
 from ..settings import OutboxSettings
 from .base import BaseRelay
 
@@ -175,6 +175,13 @@ class PollingRelay(BaseRelay):
             except asyncio.CancelledError:
                 logger.info("PollingRelay received cancellation, shutting down")
                 break
+            except PublisherUnavailableError as exc:
+                logger.warning(
+                    "NATS unavailable, batch interrupted. Pausing %.1fs. error=%s",
+                    self._settings.polling_interval,
+                    exc,
+                )
+                await asyncio.sleep(self._settings.polling_interval)
             except Exception:
                 logger.exception(
                     "Unhandled error in relay tick. Sleeping %.1fs before retrying.",
@@ -199,7 +206,13 @@ class PollingRelay(BaseRelay):
         status), and commits all changes atomically.
 
         Returns the number of events processed in this tick.
+
+        Raises PublisherUnavailableError if NATS went away mid-batch. The
+        events handled so far are committed first; the rest of the batch is
+        left untouched for a later tick.
         """
+        interrupted: PublisherUnavailableError | None = None
+
         async with self._session_factory() as session, session.begin():
             now = datetime.now(tz=UTC)
 
@@ -236,14 +249,24 @@ class PollingRelay(BaseRelay):
             # - The DB commit and NATS publish are still two separate operations
             #   (unavoidable without a distributed transaction), but the relay
             #   handles this correctly via idempotent re-publish.
+            # - If NATS is unreachable, stop at the first failing event instead
+            #   of paying a publish timeout per event while holding the locks.
+            processed = 0
             for event in events:
-                await self._process_event(event)
+                processed += 1
+                try:
+                    await self._process_event(event)
+                except PublisherUnavailableError as exc:
+                    interrupted = exc
+                    break
 
             # Update metrics for pending count
             if self._metrics:
                 await self._update_pending_gauge(session)
 
-            return len(events)
+        if interrupted is not None:
+            raise interrupted
+        return processed
 
     async def _process_event(self, event: OutboxEvent) -> None:
         """
@@ -265,6 +288,11 @@ class PollingRelay(BaseRelay):
         # metrics failure) must never be mistaken for a failed publish.
         try:
             await self._publisher.publish(event)
+        except PublisherUnavailableError as exc:
+            # Charge the attempt to this event (so a subject that always times
+            # out still dead-letters), then let _tick() abort the batch.
+            self._record_failure(event, exc)
+            raise
         except Exception as exc:
             self._record_failure(event, exc)
         else:

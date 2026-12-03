@@ -703,3 +703,69 @@ async def test_relay_records_metrics_on_publish(
     assert registry.get_sample_value("outbox_events_published_total", labels) == 1.0
     assert registry.get_sample_value("outbox_publish_latency_seconds_count", labels) == 1.0
     assert registry.get_sample_value("outbox_events_pending") == 0.0
+
+
+# ── Test 12: NATS outage interrupts the batch ─────────────────────────────────
+
+
+async def test_relay_interrupts_batch_when_nats_unavailable(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: OutboxSettings,
+) -> None:
+    """
+    When NATS becomes unreachable mid-batch, the relay must:
+    - commit the events already published,
+    - charge one attempt to the event that hit the outage,
+    - leave the rest of the batch untouched (no retry budget burned),
+    - surface PublisherUnavailableError so the loop can pause.
+    """
+    from nats_outbox.publishers.nats_publisher import PublisherUnavailableError
+
+    event_ids: list[uuid.UUID] = []
+    for i in range(3):
+        async with session_factory() as session, outbox_transaction(session) as tx:
+            event_ids.append(tx.publish_event(subject="test.outage", payload={"i": i}))
+
+    outage = PublisherUnavailableError("simulated outage")
+    publisher = MagicMock(spec=NatsPublisher)
+    publisher.publish = AsyncMock(side_effect=[None, outage])
+
+    relay = PollingRelay(session_factory, publisher, settings)
+    with pytest.raises(PublisherUnavailableError):
+        await relay._tick()
+
+    assert publisher.publish.await_count == 2
+
+    async with session_factory() as session:
+        first, second, third = [await get_event(session, eid) for eid in event_ids]
+
+    assert first is not None and first.status == "published"
+    assert second is not None and second.status == "pending"
+    assert second.retry_count == 1
+    assert second.last_error is not None and "simulated outage" in second.last_error
+    assert third is not None and third.status == "pending"
+    assert third.retry_count == 0
+    assert third.last_error is None
+
+
+async def test_publisher_raises_unavailable_on_closed_connection(
+    session_factory: async_sessionmaker[AsyncSession],
+    nats_url: str,
+) -> None:
+    """A closed NATS connection is reported as PublisherUnavailableError."""
+    import nats
+
+    from nats_outbox.publishers.nats_publisher import PublisherUnavailableError
+
+    async with session_factory() as session, outbox_transaction(session) as tx:
+        event_id = tx.publish_event(subject="test.closed", payload={})
+    async with session_factory() as session:
+        event = await get_event(session, event_id)
+    assert event is not None
+
+    client = await nats.connect(nats_url)
+    publisher = await NatsPublisher.from_nats_client(client, publish_timeout=1.0)
+    await client.close()
+
+    with pytest.raises(PublisherUnavailableError):
+        await publisher.publish(event)
