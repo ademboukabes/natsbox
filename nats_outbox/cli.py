@@ -182,7 +182,7 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    nc = await nats.connect(settings.nats_url)
+    nc = await nats.connect(settings.nats_servers)
     publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics

@@ -52,7 +52,10 @@ class OutboxSettings(BaseSettings):
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
         default="nats://localhost:4222",
-        description="NATS server URL. Supports nats://, tls://, and ws:// schemes.",
+        description=(
+            "NATS server URL, or a comma-separated list of URLs for a cluster. "
+            "Supports nats://, tls://, and ws:// schemes."
+        ),
     )
     publish_timeout: float = Field(
         default=5.0,
@@ -127,6 +130,11 @@ class OutboxSettings(BaseSettings):
             "Set to 0 (default) to disable the metrics server."
         ),
     )
+
+    @property
+    def nats_servers(self) -> list[str]:
+        """nats_url split on commas, for clusters: "nats://a:4222,nats://b:4222"."""
+        return [url.strip() for url in self.nats_url.split(",") if url.strip()]
 
     @field_validator("database_url")
     @classmethod
