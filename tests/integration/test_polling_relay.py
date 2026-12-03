@@ -769,3 +769,39 @@ async def test_publisher_raises_unavailable_on_closed_connection(
 
     with pytest.raises(PublisherUnavailableError):
         await publisher.publish(event)
+
+
+# ── Test 13: Batched cleanup without a publisher ──────────────────────────────
+
+
+async def test_purge_published_events_deletes_in_batches(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """
+    purge_published_events() needs only a session factory, loops over several
+    batches, and never touches pending or failed events.
+    """
+    from nats_outbox.relay.cleanup import purge_published_events
+
+    async with session_factory() as session, outbox_transaction(session) as tx:
+        expired = [tx.publish_event(subject="test.purge", payload={}) for _ in range(5)]
+        pending = tx.publish_event(subject="test.purge", payload={})
+        failed = tx.publish_event(subject="test.purge", payload={})
+
+    old = datetime.now(tz=UTC) - timedelta(days=30)
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            update(OutboxEvent)
+            .where(OutboxEvent.event_id.in_(expired))
+            .values(status="published", published_at=old)
+        )
+        await session.execute(
+            update(OutboxEvent).where(OutboxEvent.event_id == failed).values(status="failed")
+        )
+
+    deleted = await purge_published_events(session_factory, retention_days=7, batch_size=2)
+
+    assert deleted == 5
+    async with session_factory() as session:
+        remaining = (await session.execute(select(OutboxEvent.event_id))).scalars().all()
+    assert set(remaining) == {pending, failed}

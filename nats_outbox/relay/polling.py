@@ -97,6 +97,7 @@ from ..core.models import OutboxEvent
 from ..publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
 from ..settings import OutboxSettings
 from .base import BaseRelay
+from .cleanup import purge_published_events
 
 if TYPE_CHECKING:
     from ..observability.metrics import OutboxMetrics
@@ -355,28 +356,11 @@ class PollingRelay(BaseRelay):
         Returns the number of rows deleted.
 
         This can be called periodically (e.g. daily via cron or a scheduler)
-        or triggered manually. It runs in its own transaction, separate from
-        the polling loop.
+        or triggered manually. It runs in its own transactions, separate from
+        the polling loop. Delegates to purge_published_events(), which does
+        not need a publisher.
         """
-        from typing import Any, cast
-
-        from sqlalchemy import delete
-        from sqlalchemy.engine import CursorResult
-
-        cutoff = datetime.now(tz=UTC) - timedelta(days=self._settings.retention_days)
-        async with self._session_factory() as session, session.begin():
-            stmt = delete(OutboxEvent).where(
-                OutboxEvent.status == "published",
-                OutboxEvent.published_at < cutoff,
-            )
-            result = await session.execute(stmt)
-            deleted = cast(CursorResult[Any], result).rowcount
-            logger.info(
-                "Cleanup: deleted %d published event(s) older than %d days",
-                deleted,
-                self._settings.retention_days,
-            )
-            return deleted
+        return await purge_published_events(self._session_factory, self._settings.retention_days)
 
     # ── Internal helpers ───────────────────────────────────────────────────
 

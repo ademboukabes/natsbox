@@ -26,6 +26,7 @@ import nats
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
+from .relay.cleanup import purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
@@ -213,13 +214,9 @@ async def _run_cleanup() -> int:
     settings = OutboxSettings()  # type: ignore[call-arg]
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    nc = await nats.connect(settings.nats_url)
-    publisher = await NatsPublisher.from_nats_client(nc)
-    relay = PollingRelay(session_factory, publisher, settings)
     try:
-        return await relay.run_cleanup()
+        return await purge_published_events(session_factory, settings.retention_days)
     finally:
-        await nc.close()
         await engine.dispose()
 
 
