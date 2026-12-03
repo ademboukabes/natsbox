@@ -18,7 +18,9 @@ If you do this without a distributed transaction, you risk **silent inconsistenc
 ### 1. Install
 
 ```bash
-pip install nats-outbox[cli,all]
+pip install "nats-outbox[cli]"
+# Or with Prometheus metrics:
+pip install "nats-outbox[cli,metrics]"
 ```
 
 ### 2. Prepare the Database

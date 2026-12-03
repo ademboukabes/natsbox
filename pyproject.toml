@@ -27,6 +27,12 @@ dependencies = [
     "pydantic-settings>=2.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/ademboukabes/natsbox"
+Documentation = "https://ademboukabes.github.io/natsbox/"
+Repository = "https://github.com/ademboukabes/natsbox"
+Issues = "https://github.com/ademboukabes/natsbox/issues"
+
 [project.optional-dependencies]
 metrics = [
     "prometheus-client>=0.20",
@@ -42,9 +48,6 @@ docs = [
 all = [
     "prometheus-client>=0.20",
     "typer>=0.12",
-    "mkdocs-material>=9.5.0",
-    "mkdocstrings[python]>=0.25.0",
-    "mkdocs-include-markdown-plugin>=6.0.0",
 ]
 dev = [
     "pytest>=8.0",

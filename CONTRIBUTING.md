@@ -10,8 +10,8 @@ The project uses modern Python packaging (`pyproject.toml`) and requires Python 
 
 ### Clone the repository
 ```bash
-git clone https://github.com/your-username/nats-outbox.git
-cd nats-outbox
+git clone https://github.com/ademboukabes/natsbox.git
+cd natsbox
 ```
 
 ### Create a virtual environment and install dependencies
@@ -72,7 +72,7 @@ If you are adding a new feature, please include tests that cover the new functio
 
 ## 6. Architecture & Roadmap
 
-Before contributing large architectural changes, please check our roadmap in `README.md` to understand the current technical direction (e.g., the upcoming V2 Logical Replication Relay). 
+Before contributing large architectural changes, please check our roadmap in [docs/roadmap.md](docs/roadmap.md) to understand the current technical direction (e.g., the upcoming V2 Logical Replication Relay). 
 
 If you want to work on a major feature, consider opening an issue first to discuss the design with the maintainers.
 
