@@ -166,31 +166,32 @@ class PollingRelay(BaseRelay):
             self._settings.max_retries,
         )
 
-        while self._running:
-            try:
-                processed = await self._tick()
-                if processed == 0:
-                    # Outbox empty — sleep before next poll
+        # CancelledError is deliberately not caught: it must propagate so the
+        # caller awaiting the cancelled task sees the cancellation.
+        try:
+            while self._running:
+                try:
+                    processed = await self._tick()
+                    if processed == 0:
+                        # Outbox empty — sleep before next poll
+                        await asyncio.sleep(self._settings.polling_interval)
+                    # else: events found — loop immediately to drain
+                except PublisherUnavailableError as exc:
+                    logger.warning(
+                        "NATS unavailable, batch interrupted. Pausing %.1fs. error=%s",
+                        self._settings.polling_interval,
+                        exc,
+                    )
                     await asyncio.sleep(self._settings.polling_interval)
-                # else: events found — loop immediately to drain
-            except asyncio.CancelledError:
-                logger.info("PollingRelay received cancellation, shutting down")
-                break
-            except PublisherUnavailableError as exc:
-                logger.warning(
-                    "NATS unavailable, batch interrupted. Pausing %.1fs. error=%s",
-                    self._settings.polling_interval,
-                    exc,
-                )
-                await asyncio.sleep(self._settings.polling_interval)
-            except Exception:
-                logger.exception(
-                    "Unhandled error in relay tick. Sleeping %.1fs before retrying.",
-                    self._settings.polling_interval,
-                )
-                await asyncio.sleep(self._settings.polling_interval)
-
-        logger.info("PollingRelay stopped")
+                except Exception:
+                    logger.exception(
+                        "Unhandled error in relay tick. Sleeping %.1fs before retrying.",
+                        self._settings.polling_interval,
+                    )
+                    await asyncio.sleep(self._settings.polling_interval)
+        finally:
+            self._running = False
+            logger.info("PollingRelay stopped")
 
     async def stop(self) -> None:
         """Signal the relay to stop after the current tick completes."""

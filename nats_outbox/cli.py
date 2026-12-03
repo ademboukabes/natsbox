@@ -202,9 +202,13 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     relay = PollingRelay(session_factory, publisher, settings, metrics=metrics)
 
     loop = asyncio.get_running_loop()
+    # The event loop only keeps weak references to tasks; hold them until done.
+    stop_tasks: set[asyncio.Task[None]] = set()
 
     def _request_stop() -> None:
-        asyncio.create_task(relay.stop())
+        task = asyncio.create_task(relay.stop())
+        stop_tasks.add(task)
+        task.add_done_callback(stop_tasks.discard)
 
     loop.add_signal_handler(signal.SIGTERM, _request_stop)
     loop.add_signal_handler(signal.SIGINT, _request_stop)

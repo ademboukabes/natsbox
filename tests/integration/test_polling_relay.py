@@ -805,3 +805,34 @@ async def test_purge_published_events_deletes_in_batches(
     async with session_factory() as session:
         remaining = (await session.execute(select(OutboxEvent.event_id))).scalars().all()
     assert set(remaining) == {pending, failed}
+
+
+# ── Test 14: Relay lifecycle ──────────────────────────────────────────────────
+
+
+async def test_relay_start_propagates_cancellation(
+    session_factory: async_sessionmaker[AsyncSession],
+    publisher: NatsPublisher,
+    settings: OutboxSettings,
+) -> None:
+    """Cancelling the task running start() must surface as CancelledError."""
+    relay = PollingRelay(session_factory, publisher, settings)
+    task = asyncio.create_task(relay.start())
+    await asyncio.sleep(0.1)  # let it reach the idle sleep
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_relay_stop_ends_start_gracefully(
+    session_factory: async_sessionmaker[AsyncSession],
+    publisher: NatsPublisher,
+    settings: OutboxSettings,
+) -> None:
+    relay = PollingRelay(session_factory, publisher, settings)
+    task = asyncio.create_task(relay.start())
+    await asyncio.sleep(0.1)
+
+    await relay.stop()
+    await asyncio.wait_for(task, timeout=settings.polling_interval * 10)
