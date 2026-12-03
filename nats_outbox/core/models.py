@@ -9,7 +9,7 @@ Schema design decisions (full rationale in the project README):
 - JSONB (not JSON): stored as binary → faster reads, supports GIN indexes
   for observability queries (e.g. payload @> '{"user_id": 42}').
 
-- status TEXT + CHECK (not ENUM): adding a new status value with ENUM requires
+- status VARCHAR(20) + CHECK (not ENUM): adding a new status value with ENUM requires
   ALTER TYPE which takes AccessExclusiveLock. TEXT + CHECK supports
   ALTER TABLE ... ADD CONSTRAINT NOT VALID + VALIDATE in two lock-free steps.
 

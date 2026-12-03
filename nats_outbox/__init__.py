@@ -1,14 +1,39 @@
 """
 nats-outbox — Transactional Outbox Pattern for PostgreSQL + NATS JetStream.
 
-Public API surface:
-    from nats_outbox.core.outbox import outbox_transaction
-    from nats_outbox.core.models import OutboxEvent, Base
-    from nats_outbox.core.inbox import InboxDeduplicator
-    from nats_outbox.relay.polling import PollingRelay
-    from nats_outbox.publishers.nats_publisher import NatsPublisher
-    from nats_outbox.settings import OutboxSettings
+Public API::
+
+    from nats_outbox import (
+        outbox_transaction,
+        OutboxEvent,
+        InboxDeduplicator,
+        PollingRelay,
+        NatsPublisher,
+        OutboxSettings,
+    )
 """
 
+from .core.inbox import InboxDeduplicator, InboxEvent
+from .core.models import Base, OutboxEvent, create_tables
+from .core.outbox import OutboxTransaction, outbox_transaction
+from .publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
+from .relay.cleanup import purge_published_events
+from .relay.polling import PollingRelay
+from .settings import OutboxSettings
+
 __version__ = "0.1.0"
-__all__ = ["__version__"]
+__all__ = [
+    "Base",
+    "InboxDeduplicator",
+    "InboxEvent",
+    "NatsPublisher",
+    "OutboxEvent",
+    "OutboxSettings",
+    "OutboxTransaction",
+    "PollingRelay",
+    "PublisherUnavailableError",
+    "__version__",
+    "create_tables",
+    "outbox_transaction",
+    "purge_published_events",
+]

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nats-outbox"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Transactional Outbox Pattern for PostgreSQL + NATS JetStream"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -65,6 +65,9 @@ dev = [
 
 [project.scripts]
 nats-outbox = "nats_outbox.cli:app"
+
+[tool.hatch.version]
+path = "nats_outbox/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["nats_outbox"]

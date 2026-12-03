@@ -26,6 +26,7 @@ import nats
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
+from .relay.cleanup import purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
@@ -36,6 +37,27 @@ app = typer.Typer(
 )
 relay_app = typer.Typer(help="Relay worker commands")
 app.add_typer(relay_app, name="relay")
+
+
+def _env_file_option() -> Any:
+    return typer.Option(
+        None,
+        "--env-file",
+        help="Path to a .env file. Overrides default .env lookup.",
+    )
+
+
+def _configure_logging(log_level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, log_level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+
+def _load_settings(env_file: str | None) -> OutboxSettings:
+    if env_file:
+        return OutboxSettings(_env_file=env_file)  # type: ignore[call-arg]
+    return OutboxSettings()  # type: ignore[call-arg]
 
 
 @relay_app.command("start")
@@ -52,11 +74,7 @@ def start(
         "-l",
         help="Logging level: DEBUG, INFO, WARNING, ERROR.",
     ),
-    env_file: str | None = typer.Option(
-        None,
-        "--env-file",
-        help="Path to a .env file. Overrides default .env lookup.",
-    ),
+    env_file: str | None = _env_file_option(),
 ) -> None:
     """
     Start the outbox relay worker.
@@ -69,10 +87,7 @@ def start(
         OUTBOX_NATS_URL=nats://localhost:4222 \\
         nats-outbox relay start --strategy polling
     """
-    logging.basicConfig(
-        level=getattr(logging, log_level.upper(), logging.INFO),
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    _configure_logging(log_level)
 
     if strategy not in ("polling", "wal"):
         typer.echo(f"Unknown strategy: {strategy!r}. Choose 'polling' or 'wal'.", err=True)
@@ -86,12 +101,13 @@ def start(
         raise typer.Exit(code=1)
 
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(_start_polling_relay(env_file=env_file))
+        asyncio.run(_start_polling_relay(_load_settings(env_file)))
 
 
 @relay_app.command("cleanup")
 def cleanup(
     log_level: str = typer.Option("INFO", "--log-level", "-l"),
+    env_file: str | None = _env_file_option(),
 ) -> None:
     """
     Delete published events older than retention_days (one-shot, then exits).
@@ -99,11 +115,8 @@ def cleanup(
     Useful as a cron job:
         0 3 * * * nats-outbox relay cleanup
     """
-    logging.basicConfig(
-        level=getattr(logging, log_level.upper(), logging.INFO),
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    deleted = asyncio.run(_run_cleanup())
+    _configure_logging(log_level)
+    deleted = asyncio.run(_run_cleanup(_load_settings(env_file)))
     typer.echo(f"Cleanup complete: {deleted} row(s) deleted.")
 
 
@@ -124,6 +137,7 @@ def requeue(
         help="Print how many rows would be affected without modifying the database.",
     ),
     log_level: str = typer.Option("INFO", "--log-level", "-l"),
+    env_file: str | None = _env_file_option(),
 ) -> None:
     """
     Reset dead-lettered (status='failed') events back to 'pending' for retry.
@@ -141,10 +155,7 @@ def requeue(
         # Requeue all failed events:
         nats-outbox relay requeue
     """
-    logging.basicConfig(
-        level=getattr(logging, log_level.upper(), logging.INFO),
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    _configure_logging(log_level)
 
     if event_id is not None:
         try:
@@ -153,7 +164,7 @@ def requeue(
             typer.echo(f"Invalid UUID: {event_id!r}", err=True)
             raise typer.Exit(code=1) from None
 
-    count = asyncio.run(_run_requeue(event_id=event_id, dry_run=dry_run))
+    count = asyncio.run(_run_requeue(_load_settings(env_file), event_id=event_id, dry_run=dry_run))
     action = "Would requeue" if dry_run else "Requeued"
     typer.echo(f"{action} {count} event(s).")
 
@@ -161,20 +172,18 @@ def requeue(
 # ── Async implementations ──────────────────────────────────────────────────────
 
 
-async def _start_polling_relay(env_file: str | None = None) -> None:
+async def _start_polling_relay(settings: OutboxSettings) -> None:
     """Build and run the polling relay until stopped."""
-    settings = OutboxSettings(_env_file=env_file) if env_file else OutboxSettings()  # type: ignore[call-arg]
-
     engine = create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    nc = await nats.connect(settings.nats_url)
-    publisher = await NatsPublisher.from_nats_client(nc)
+    nc = await nats.connect(settings.nats_servers)
+    publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics
     metrics = None
@@ -193,9 +202,13 @@ async def _start_polling_relay(env_file: str | None = None) -> None:
     relay = PollingRelay(session_factory, publisher, settings, metrics=metrics)
 
     loop = asyncio.get_running_loop()
+    # The event loop only keeps weak references to tasks; hold them until done.
+    stop_tasks: set[asyncio.Task[None]] = set()
 
     def _request_stop() -> None:
-        asyncio.create_task(relay.stop())
+        task = asyncio.create_task(relay.stop())
+        stop_tasks.add(task)
+        task.add_done_callback(stop_tasks.discard)
 
     loop.add_signal_handler(signal.SIGTERM, _request_stop)
     loop.add_signal_handler(signal.SIGINT, _request_stop)
@@ -209,21 +222,16 @@ async def _start_polling_relay(env_file: str | None = None) -> None:
         logging.getLogger(__name__).info("Relay shutdown complete")
 
 
-async def _run_cleanup() -> int:
-    settings = OutboxSettings()  # type: ignore[call-arg]
+async def _run_cleanup(settings: OutboxSettings) -> int:
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    nc = await nats.connect(settings.nats_url)
-    publisher = await NatsPublisher.from_nats_client(nc)
-    relay = PollingRelay(session_factory, publisher, settings)
     try:
-        return await relay.run_cleanup()
+        return await purge_published_events(session_factory, settings.retention_days)
     finally:
-        await nc.close()
         await engine.dispose()
 
 
-async def _run_requeue(event_id: str | None, dry_run: bool) -> int:
+async def _run_requeue(settings: OutboxSettings, event_id: str | None, dry_run: bool) -> int:
     """
     Reset dead-lettered events back to pending.
 
@@ -239,7 +247,6 @@ async def _run_requeue(event_id: str | None, dry_run: bool) -> int:
     """
     from sqlalchemy import func, select, update
 
-    settings = OutboxSettings()  # type: ignore[call-arg]
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 

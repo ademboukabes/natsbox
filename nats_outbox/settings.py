@@ -38,15 +38,38 @@ class OutboxSettings(BaseSettings):
         ),
     )
 
+    db_pool_size: int = Field(
+        default=5,
+        ge=1,
+        description="SQLAlchemy connection pool size used by the relay CLI.",
+    )
+    db_max_overflow: int = Field(
+        default=10,
+        ge=0,
+        description="Connections allowed beyond db_pool_size under burst load.",
+    )
+
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
-        "nats://localhost:4222",
-        description="NATS server URL. Supports nats://, tls://, and ws:// schemes.",
+        default="nats://localhost:4222",
+        description=(
+            "NATS server URL, or a comma-separated list of URLs for a cluster. "
+            "Supports nats://, tls://, and ws:// schemes."
+        ),
+    )
+    publish_timeout: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "Seconds to wait for a JetStream ACK before the publish is considered "
+            "failed. A timeout interrupts the current batch (NATS is treated as "
+            "unavailable) and the event is retried with backoff."
+        ),
     )
 
     # ── Relay — Polling ─────────────────────────────────────────────────────
     polling_interval: float = Field(
-        1.0,
+        default=1.0,
         gt=0,
         description=(
             "Seconds to sleep between polling ticks when the outbox is empty. "
@@ -55,7 +78,7 @@ class OutboxSettings(BaseSettings):
         ),
     )
     batch_size: int = Field(
-        100,
+        default=100,
         gt=0,
         le=1000,
         description=(
@@ -64,7 +87,7 @@ class OutboxSettings(BaseSettings):
         ),
     )
     max_retries: int = Field(
-        5,
+        default=5,
         ge=1,
         description=(
             "Maximum number of publish attempts before an event is dead-lettered "
@@ -76,7 +99,7 @@ class OutboxSettings(BaseSettings):
 
     # ── Retention ───────────────────────────────────────────────────────────
     retention_days: int = Field(
-        7,
+        default=7,
         ge=1,
         description=(
             "Published events older than this many days are eligible for deletion "
@@ -86,11 +109,12 @@ class OutboxSettings(BaseSettings):
 
     # ── NATS JetStream deduplication ─────────────────────────────────────────
     jetstream_dedup_window: int = Field(
-        120,
+        default=120,
         ge=1,
         description=(
             "Duration (seconds) of the JetStream deduplication window. "
-            "Must match MaxAge / DuplicateWindow configured on your stream. "
+            "Informational: the relay does not read it; JetStream enforces the "
+            "DuplicateWindow configured on your stream, which this should mirror. "
             "The relay sets Nats-Msg-Id = event_id (stable across retries), "
             "so any retry within this window is silently deduplicated by JetStream "
             "— even if the first publish succeeded but the ACK was lost."
@@ -99,7 +123,7 @@ class OutboxSettings(BaseSettings):
 
     # ── Observability ────────────────────────────────────────────────────────
     metrics_port: int = Field(
-        0,
+        default=0,
         ge=0,
         le=65535,
         description=(
@@ -107,6 +131,11 @@ class OutboxSettings(BaseSettings):
             "Set to 0 (default) to disable the metrics server."
         ),
     )
+
+    @property
+    def nats_servers(self) -> list[str]:
+        """nats_url split on commas, for clusters: "nats://a:4222,nats://b:4222"."""
+        return [url.strip() for url in self.nats_url.split(",") if url.strip()]
 
     @field_validator("database_url")
     @classmethod

@@ -102,4 +102,4 @@ Yes. The `nats-outbox` Relay utilizes PostgreSQL's `SELECT ... FOR UPDATE SKIP L
 This allows you to scale the Relay horizontally to increase throughput without causing deadlocks or duplicate publishes. 
 
 > [!NOTE]
-> While horizontal scaling increases raw throughput, it weakens the strict FIFO ordering guarantee. If strict chronological ordering of events is absolutely critical to your system, you should restrict the Relay to a single instance (`replicas: 1`), or wait for the V2 release (WAL tailing), which will maintain strict LSN ordering globally.
+> While horizontal scaling increases raw throughput, it weakens the strict FIFO ordering guarantee. If strict chronological ordering of events is absolutely critical to your system, you should restrict the Relay to a single instance (`replicas: 1`) — keeping in mind that a retried event can still be overtaken by later ones — or wait for the V2 release (WAL tailing), which will maintain strict LSN ordering globally.

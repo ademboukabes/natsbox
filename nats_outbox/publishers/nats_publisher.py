@@ -28,21 +28,53 @@ A publish is considered failed if:
   - JetStream returns no ACK within `publish_timeout` seconds
   - JetStream returns an error ACK (NoStreamResponseError, etc.)
 
-The publisher raises the exception. The relay catches it, increments retry_count,
-schedules a backoff, and will retry on the next tick. The relay is responsible
-for the retry loop — the publisher is stateless and single-attempt.
+The first two are raised as PublisherUnavailableError: NATS itself is down,
+so the relay stops the current batch rather than failing every event in it.
+The relay increments retry_count, schedules a backoff, and will retry on a
+later tick. The relay is responsible for the retry loop — the publisher is
+stateless and single-attempt.
 """
 
 import json
 import logging
 
 from nats.aio.client import Client as NatsClient
+from nats.errors import (
+    ConnectionClosedError,
+    ConnectionDrainingError,
+    ConnectionReconnectingError,
+    NoServersError,
+    OutboundBufferLimitError,
+    StaleConnectionError,
+)
 from nats.js import JetStreamContext
 from nats.js.errors import APIError, NoStreamResponseError
 
 from ..core.models import OutboxEvent
 
 logger = logging.getLogger(__name__)
+
+# Errors that mean NATS itself cannot be reached, as opposed to a problem with
+# one particular event. TimeoutError covers nats.errors.TimeoutError, which is
+# what a publish raises while the client is reconnecting.
+_UNAVAILABLE_ERRORS = (
+    TimeoutError,
+    ConnectionClosedError,
+    ConnectionDrainingError,
+    ConnectionReconnectingError,
+    NoServersError,
+    OutboundBufferLimitError,
+    StaleConnectionError,
+)
+
+
+class PublisherUnavailableError(Exception):
+    """
+    NATS could not be reached (connection lost, reconnecting, or no ACK in time).
+
+    Signals the relay to stop the current batch instead of waiting out a
+    timeout for every remaining event while holding row locks.
+    """
 
 
 class NatsPublisher:
@@ -126,6 +158,10 @@ class NatsPublisher:
                 headers=headers,
                 timeout=self._publish_timeout,
             )
+        except _UNAVAILABLE_ERRORS as exc:
+            raise PublisherUnavailableError(
+                f"NATS unavailable while publishing to {event.subject!r}: {exc!r}"
+            ) from exc
         except NoStreamResponseError as exc:
             # No JetStream stream configured for this subject
             raise RuntimeError(

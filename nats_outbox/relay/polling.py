@@ -28,6 +28,10 @@ Key design decisions
    strict ordering within a single aggregate, use one relay instance or
    implement aggregate-level partitioning (deferred to V2).
 
+   Even with a single instance, ordering only holds while publishes succeed:
+   a failed event is pushed back by its backoff while later events for the
+   same aggregate keep flowing, so it is delivered after them.
+
 2. Drain-then-sleep pattern
    ~~~~~~~~~~~~~~~~~~~~~~~~~~
    If a tick processes events, the relay immediately loops (no sleep) to drain
@@ -54,9 +58,8 @@ Key design decisions
    remains in the table for audit/alerting. Set up a Prometheus alert on:
        outbox_events_failed_total > 0
 
-   V1 trade-off: dead-lettered events require manual intervention (requeue
-   by resetting status='pending' and retry_count=0). A requeue CLI command
-   is planned for V2.
+   Dead-lettered events require manual intervention: once the cause is
+   fixed, requeue them with `nats-outbox relay requeue`.
 
 5. Session-per-tick
    ~~~~~~~~~~~~~~~~~~
@@ -94,9 +97,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..core.models import OutboxEvent
-from ..publishers.nats_publisher import NatsPublisher
+from ..publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
 from ..settings import OutboxSettings
 from .base import BaseRelay
+from .cleanup import purge_published_events
 
 if TYPE_CHECKING:
     from ..observability.metrics import OutboxMetrics
@@ -165,24 +169,32 @@ class PollingRelay(BaseRelay):
             self._settings.max_retries,
         )
 
-        while self._running:
-            try:
-                processed = await self._tick()
-                if processed == 0:
-                    # Outbox empty — sleep before next poll
+        # CancelledError is deliberately not caught: it must propagate so the
+        # caller awaiting the cancelled task sees the cancellation.
+        try:
+            while self._running:
+                try:
+                    processed = await self._tick()
+                    if processed == 0:
+                        # Outbox empty — sleep before next poll
+                        await asyncio.sleep(self._settings.polling_interval)
+                    # else: events found — loop immediately to drain
+                except PublisherUnavailableError as exc:
+                    logger.warning(
+                        "NATS unavailable, batch interrupted. Pausing %.1fs. error=%s",
+                        self._settings.polling_interval,
+                        exc,
+                    )
                     await asyncio.sleep(self._settings.polling_interval)
-                # else: events found — loop immediately to drain
-            except asyncio.CancelledError:
-                logger.info("PollingRelay received cancellation, shutting down")
-                break
-            except Exception:
-                logger.exception(
-                    "Unhandled error in relay tick. Sleeping %.1fs before retrying.",
-                    self._settings.polling_interval,
-                )
-                await asyncio.sleep(self._settings.polling_interval)
-
-        logger.info("PollingRelay stopped")
+                except Exception:
+                    logger.exception(
+                        "Unhandled error in relay tick. Sleeping %.1fs before retrying.",
+                        self._settings.polling_interval,
+                    )
+                    await asyncio.sleep(self._settings.polling_interval)
+        finally:
+            self._running = False
+            logger.info("PollingRelay stopped")
 
     async def stop(self) -> None:
         """Signal the relay to stop after the current tick completes."""
@@ -199,7 +211,13 @@ class PollingRelay(BaseRelay):
         status), and commits all changes atomically.
 
         Returns the number of events processed in this tick.
+
+        Raises PublisherUnavailableError if NATS went away mid-batch. The
+        events handled so far are committed first; the rest of the batch is
+        left untouched for a later tick.
         """
+        interrupted: PublisherUnavailableError | None = None
+
         async with self._session_factory() as session, session.begin():
             now = datetime.now(tz=UTC)
 
@@ -236,14 +254,24 @@ class PollingRelay(BaseRelay):
             # - The DB commit and NATS publish are still two separate operations
             #   (unavoidable without a distributed transaction), but the relay
             #   handles this correctly via idempotent re-publish.
+            # - If NATS is unreachable, stop at the first failing event instead
+            #   of paying a publish timeout per event while holding the locks.
+            processed = 0
             for event in events:
-                await self._process_event(event)
+                processed += 1
+                try:
+                    await self._process_event(event)
+                except PublisherUnavailableError as exc:
+                    interrupted = exc
+                    break
 
             # Update metrics for pending count
             if self._metrics:
                 await self._update_pending_gauge(session)
 
-            return len(events)
+        if interrupted is not None:
+            raise interrupted
+        return processed
 
     async def _process_event(self, event: OutboxEvent) -> None:
         """
@@ -261,58 +289,67 @@ class PollingRelay(BaseRelay):
         Permanent failure (retry_count >= max_retries):
             status → failed (dead-lettered)
         """
+        # Only the publish call belongs in the try: bookkeeping errors (e.g. a
+        # metrics failure) must never be mistaken for a failed publish.
         try:
             await self._publisher.publish(event)
+        except PublisherUnavailableError as exc:
+            # Charge the attempt to this event (so a subject that always times
+            # out still dead-letters), then let _tick() abort the batch.
+            self._record_failure(event, exc)
+            raise
+        except Exception as exc:
+            self._record_failure(event, exc)
+        else:
+            self._record_success(event)
 
-            # ── Success ────────────────────────────────────────────────────
-            now = datetime.now(tz=UTC)
-            event.status = "published"
-            event.published_at = now
+    def _record_success(self, event: OutboxEvent) -> None:
+        now = datetime.now(tz=UTC)
+        event.status = "published"
+        event.published_at = now
 
-            # Publish latency metric
+        if self._metrics:
+            latency = (now - event.created_at).total_seconds()
+            self._metrics.publish_latency_seconds.labels(subject=event.subject).observe(latency)
+            self._metrics.events_published_total.labels(subject=event.subject).inc()
+
+        logger.info(
+            "Published event_id=%s subject=%r (attempt %d)",
+            event.event_id,
+            event.subject,
+            event.retry_count + 1,
+        )
+
+    def _record_failure(self, event: OutboxEvent, exc: Exception) -> None:
+        event.retry_count += 1
+        event.last_error = _truncate(repr(exc), max_len=2000)
+
+        if event.retry_count >= self._settings.max_retries:
+            # Dead-letter: stop retrying, alert on this
+            event.status = "failed"
             if self._metrics:
-                latency = (now - event.created_at).total_seconds()
-                self._metrics.publish_latency_seconds.observe(latency)
-                self._metrics.events_published_total.labels(subject=event.subject).inc()
-
-            logger.info(
-                "Published event_id=%s subject=%r (attempt %d)",
+                self._metrics.events_failed_total.labels(subject=event.subject).inc()
+            logger.error(
+                "DEAD-LETTERED event_id=%s subject=%r after %d attempt(s). last_error=%r",
                 event.event_id,
                 event.subject,
-                event.retry_count + 1,
+                event.retry_count,
+                event.last_error,
             )
-
-        except Exception as exc:
-            # ── Failure ────────────────────────────────────────────────────
-            event.retry_count += 1
-            event.last_error = _truncate(repr(exc), max_len=2000)
-
-            if event.retry_count >= self._settings.max_retries:
-                # Dead-letter: stop retrying, alert on this
-                event.status = "failed"
-                if self._metrics:
-                    self._metrics.events_failed_total.labels(subject=event.subject).inc()
-                logger.error(
-                    "DEAD-LETTERED event_id=%s subject=%r after %d attempt(s). last_error=%r",
-                    event.event_id,
-                    event.subject,
-                    event.retry_count,
-                    event.last_error,
-                )
-            else:
-                # Transient failure: exponential backoff via scheduled_at
-                backoff = _backoff(event.retry_count)
-                event.scheduled_at = datetime.now(tz=UTC) + timedelta(seconds=backoff)
-                logger.warning(
-                    "Publish failed for event_id=%s subject=%r "
-                    "(attempt %d/%d). Retrying in %.1fs. error=%r",
-                    event.event_id,
-                    event.subject,
-                    event.retry_count,
-                    self._settings.max_retries,
-                    backoff,
-                    exc,
-                )
+        else:
+            # Transient failure: exponential backoff via scheduled_at
+            backoff = _backoff(event.retry_count)
+            event.scheduled_at = datetime.now(tz=UTC) + timedelta(seconds=backoff)
+            logger.warning(
+                "Publish failed for event_id=%s subject=%r "
+                "(attempt %d/%d). Retrying in %.1fs. error=%r",
+                event.event_id,
+                event.subject,
+                event.retry_count,
+                self._settings.max_retries,
+                backoff,
+                exc,
+            )
 
     # ── Cleanup ────────────────────────────────────────────────────────────
 
@@ -323,28 +360,11 @@ class PollingRelay(BaseRelay):
         Returns the number of rows deleted.
 
         This can be called periodically (e.g. daily via cron or a scheduler)
-        or triggered manually. It runs in its own transaction, separate from
-        the polling loop.
+        or triggered manually. It runs in its own transactions, separate from
+        the polling loop. Delegates to purge_published_events(), which does
+        not need a publisher.
         """
-        from typing import Any, cast
-
-        from sqlalchemy import delete
-        from sqlalchemy.engine import CursorResult
-
-        cutoff = datetime.now(tz=UTC) - timedelta(days=self._settings.retention_days)
-        async with self._session_factory() as session, session.begin():
-            stmt = delete(OutboxEvent).where(
-                OutboxEvent.status == "published",
-                OutboxEvent.published_at < cutoff,
-            )
-            result = await session.execute(stmt)
-            deleted = cast(CursorResult[Any], result).rowcount
-            logger.info(
-                "Cleanup: deleted %d published event(s) older than %d days",
-                deleted,
-                self._settings.retention_days,
-            )
-            return deleted
+        return await purge_published_events(self._session_factory, self._settings.retention_days)
 
     # ── Internal helpers ───────────────────────────────────────────────────
 

@@ -37,4 +37,4 @@ If the application process crashes, the events are safely stored in Postgres. If
 
 ### Limits and Trade-offs: Nesting and Flushing
 In its current version, `outbox_transaction` always commits the session upon exiting the `async with` block. It does not support nested transactions.
-If you need to stage multiple independent logical units and manage the commit yourself, you can instantiate `OutboxTransaction` directly and manually call the internal `tx._flush_events()` method before your own `session.commit()`.
+If you need to stage multiple independent logical units and manage the commit yourself, you can instantiate `OutboxTransaction` directly and call `await tx.flush_events()` before your own `session.commit()`.
