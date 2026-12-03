@@ -139,14 +139,13 @@ async def test_outbox_transaction_rollback_on_exception(
     event_id = uuid.uuid4()
 
     with pytest.raises(ValueError, match="intentional"):
-        async with session_factory() as session:
-            async with outbox_transaction(session) as tx:
-                tx.publish_event(
-                    subject="test.rollback",
-                    payload={"value": 1},
-                    event_id=event_id,
-                )
-                raise ValueError("intentional rollback")
+        async with session_factory() as session, outbox_transaction(session) as tx:
+            tx.publish_event(
+                subject="test.rollback",
+                payload={"value": 1},
+                event_id=event_id,
+            )
+            raise ValueError("intentional rollback")
 
     async with session_factory() as session:
         event = await get_event(session, event_id)
