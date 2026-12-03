@@ -10,6 +10,9 @@ All environment variables must be prefixed with `OUTBOX_`.
 |---|---|---|---|
 | `OUTBOX_DATABASE_URL` | `string` | *(Required)* | The SQLAlchemy connection string for the database holding the outbox table. Must use an asynchronous driver (e.g. `postgresql+asyncpg://...`). |
 | `OUTBOX_NATS_URL` | `string` | *(Required)* | The NATS connection string (e.g. `nats://localhost:4222`). Can be a comma-separated list of servers. |
+| `OUTBOX_DB_POOL_SIZE` | `int` | `5` | Size of the relay's SQLAlchemy connection pool. |
+| `OUTBOX_DB_MAX_OVERFLOW` | `int` | `10` | Extra connections the pool may open beyond `OUTBOX_DB_POOL_SIZE` under burst load. |
+| `OUTBOX_PUBLISH_TIMEOUT` | `float` | `5.0` | Seconds to wait for a JetStream ACK. On timeout the Relay treats NATS as unavailable: it stops the current batch, retries that event with backoff, and pauses for `OUTBOX_POLLING_INTERVAL`. |
 
 ## Relay Tuning (Polling Strategy)
 

@@ -174,17 +174,16 @@ def requeue(
 
 async def _start_polling_relay(settings: OutboxSettings) -> None:
     """Build and run the polling relay until stopped."""
-
     engine = create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     nc = await nats.connect(settings.nats_url)
-    publisher = await NatsPublisher.from_nats_client(nc)
+    publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics
     metrics = None

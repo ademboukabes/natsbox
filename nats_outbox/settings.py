@@ -38,10 +38,30 @@ class OutboxSettings(BaseSettings):
         ),
     )
 
+    db_pool_size: int = Field(
+        default=5,
+        ge=1,
+        description="SQLAlchemy connection pool size used by the relay CLI.",
+    )
+    db_max_overflow: int = Field(
+        default=10,
+        ge=0,
+        description="Connections allowed beyond db_pool_size under burst load.",
+    )
+
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
         "nats://localhost:4222",
         description="NATS server URL. Supports nats://, tls://, and ws:// schemes.",
+    )
+    publish_timeout: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "Seconds to wait for a JetStream ACK before the publish is considered "
+            "failed. A timeout interrupts the current batch (NATS is treated as "
+            "unavailable) and the event is retried with backoff."
+        ),
     )
 
     # ── Relay — Polling ─────────────────────────────────────────────────────
