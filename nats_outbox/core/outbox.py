@@ -215,6 +215,7 @@ async def outbox_transaction(
             async with outbox_transaction(session) as tx:
                 photo = Photo(url="https://...", user_id=42)
                 tx.add(photo)
+                await session.flush()  # assigns photo.id
                 tx.publish_event(
                     subject="photo.created",
                     payload={"photo_id": str(photo.id)},
@@ -236,7 +237,7 @@ async def outbox_transaction(
             async with outbox_transaction(session) as tx:
                 photo = Photo(url=request.url)
                 tx.add(photo)
-                await session.flush()  # flush to get photo.id if needed
+                await session.flush()  # required: assigns photo.id
                 tx.publish_event(
                     subject="photo.created",
                     payload={"photo_id": str(photo.id)},

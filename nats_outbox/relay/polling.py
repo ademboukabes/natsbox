@@ -28,6 +28,10 @@ Key design decisions
    strict ordering within a single aggregate, use one relay instance or
    implement aggregate-level partitioning (deferred to V2).
 
+   Even with a single instance, ordering only holds while publishes succeed:
+   a failed event is pushed back by its backoff while later events for the
+   same aggregate keep flowing, so it is delivered after them.
+
 2. Drain-then-sleep pattern
    ~~~~~~~~~~~~~~~~~~~~~~~~~~
    If a tick processes events, the relay immediately loops (no sleep) to drain
@@ -54,9 +58,8 @@ Key design decisions
    remains in the table for audit/alerting. Set up a Prometheus alert on:
        outbox_events_failed_total > 0
 
-   V1 trade-off: dead-lettered events require manual intervention (requeue
-   by resetting status='pending' and retry_count=0). A requeue CLI command
-   is planned for V2.
+   Dead-lettered events require manual intervention: once the cause is
+   fixed, requeue them with `nats-outbox relay requeue`.
 
 5. Session-per-tick
    ~~~~~~~~~~~~~~~~~~

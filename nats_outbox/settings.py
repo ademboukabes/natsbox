@@ -113,7 +113,8 @@ class OutboxSettings(BaseSettings):
         ge=1,
         description=(
             "Duration (seconds) of the JetStream deduplication window. "
-            "Must match MaxAge / DuplicateWindow configured on your stream. "
+            "Informational: the relay does not read it; JetStream enforces the "
+            "DuplicateWindow configured on your stream, which this should mirror. "
             "The relay sets Nats-Msg-Id = event_id (stable across retries), "
             "so any retry within this window is silently deduplicated by JetStream "
             "— even if the first publish succeeded but the ACK was lost."

@@ -34,7 +34,7 @@ If Relay B finishes publishing before Relay A, events 101-200 will arrive at NAT
 ### The Impact
 If your business logic absolutely requires that `T1` is processed before `T2` for the *same aggregate* (e.g., `user.created` must arrive before `user.updated`), you have two choices with the V1 Polling strategy:
 
-1. **Run only one instance of the Relay.** A single relay polling sequentially guarantees strict FIFO ordering.
+1. **Run only one instance of the Relay.** A single relay polling sequentially publishes in FIFO order, as long as publishes succeed. A failed publish is retried after a backoff, so later events for the same aggregate can overtake it.
 2. **Design commutative consumers.** Build consumers that do not strictly depend on order, or use the `aggregate_id` and a version number in the payload to handle out-of-order events.
 
 > [!NOTE]
