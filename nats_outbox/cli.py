@@ -163,7 +163,7 @@ def requeue(
 
 async def _start_polling_relay(env_file: str | None = None) -> None:
     """Build and run the polling relay until stopped."""
-    settings = OutboxSettings(_env_file=env_file) if env_file else OutboxSettings()  # type: ignore[call-arg]  # type: ignore[call-arg]
+    settings = OutboxSettings(_env_file=env_file) if env_file else OutboxSettings()  # type: ignore[call-arg]
 
     engine = create_async_engine(
         settings.database_url,
