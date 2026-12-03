@@ -51,7 +51,7 @@ class OutboxSettings(BaseSettings):
 
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
-        "nats://localhost:4222",
+        default="nats://localhost:4222",
         description="NATS server URL. Supports nats://, tls://, and ws:// schemes.",
     )
     publish_timeout: float = Field(
@@ -66,7 +66,7 @@ class OutboxSettings(BaseSettings):
 
     # ── Relay — Polling ─────────────────────────────────────────────────────
     polling_interval: float = Field(
-        1.0,
+        default=1.0,
         gt=0,
         description=(
             "Seconds to sleep between polling ticks when the outbox is empty. "
@@ -75,7 +75,7 @@ class OutboxSettings(BaseSettings):
         ),
     )
     batch_size: int = Field(
-        100,
+        default=100,
         gt=0,
         le=1000,
         description=(
@@ -84,7 +84,7 @@ class OutboxSettings(BaseSettings):
         ),
     )
     max_retries: int = Field(
-        5,
+        default=5,
         ge=1,
         description=(
             "Maximum number of publish attempts before an event is dead-lettered "
@@ -96,7 +96,7 @@ class OutboxSettings(BaseSettings):
 
     # ── Retention ───────────────────────────────────────────────────────────
     retention_days: int = Field(
-        7,
+        default=7,
         ge=1,
         description=(
             "Published events older than this many days are eligible for deletion "
@@ -106,7 +106,7 @@ class OutboxSettings(BaseSettings):
 
     # ── NATS JetStream deduplication ─────────────────────────────────────────
     jetstream_dedup_window: int = Field(
-        120,
+        default=120,
         ge=1,
         description=(
             "Duration (seconds) of the JetStream deduplication window. "
@@ -119,7 +119,7 @@ class OutboxSettings(BaseSettings):
 
     # ── Observability ────────────────────────────────────────────────────────
     metrics_port: int = Field(
-        0,
+        default=0,
         ge=0,
         le=65535,
         description=(
