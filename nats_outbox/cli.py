@@ -22,12 +22,11 @@ except ImportError:
     )
     sys.exit(1)
 
-import nats
 from nats.aio.client import Client as NatsClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
-from .relay.cleanup import purge_published_events
+from .relay.cleanup import purge_inbox_events, purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
@@ -35,9 +34,17 @@ app = typer.Typer(
     name="nats-outbox",
     help="nats-outbox — Transactional Outbox relay for PostgreSQL + NATS JetStream",
     no_args_is_help=True,
+    # Locals include the settings, hence the database password.
+    pretty_exceptions_show_locals=False,
 )
 relay_app = typer.Typer(help="Relay worker commands")
 app.add_typer(relay_app, name="relay")
+inbox_app = typer.Typer(help="Consumer inbox commands", no_args_is_help=True)
+app.add_typer(inbox_app, name="inbox")
+
+logger = logging.getLogger(__name__)
+
+_NATS_CLOSE_TIMEOUT = 5.0
 
 
 def _env_file_option() -> Any:
@@ -121,6 +128,23 @@ def cleanup(
     typer.echo(f"Cleanup complete: {deleted} row(s) deleted.")
 
 
+@inbox_app.command("cleanup")
+def inbox_cleanup(
+    log_level: str = typer.Option("INFO", "--log-level", "-l"),
+    env_file: str | None = _env_file_option(),
+) -> None:
+    """
+    Delete inbox rows older than inbox_retention_days (one-shot, then exits).
+
+    Run it against the consumer's database. The retention must be longer than
+    an event can stay in the stream, otherwise a late redelivery is processed
+    twice.
+    """
+    _configure_logging(log_level)
+    deleted = asyncio.run(_run_inbox_cleanup(_load_settings(env_file)))
+    typer.echo(f"Inbox cleanup complete: {deleted} row(s) deleted.")
+
+
 @relay_app.command("requeue")
 def requeue(
     event_id: str | None = typer.Option(
@@ -183,9 +207,7 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    # -1 = never give up. By default nats-py closes the client for good after 60
-    # attempts per server (~2 min), leaving a live relay that cannot publish.
-    nc = await nats.connect(settings.nats_servers, max_reconnect_attempts=-1)
+    nc = NatsClient()
     publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics
@@ -197,7 +219,7 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
             metrics = OutboxMetrics()
             await start_metrics_server(settings.metrics_port)
         except ImportError:
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "prometheus-client not installed; metrics disabled. "
                 "Install with: pip install nats-outbox[metrics]"
             )
@@ -216,23 +238,48 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     loop.add_signal_handler(signal.SIGTERM, _request_stop)
     loop.add_signal_handler(signal.SIGINT, _request_stop)
 
+    # Connect in the background: signals and metrics must work even if NATS is
+    # down at startup. The relay waits until the client is connected.
+    # -1 = never give up. By default nats-py closes the client for good after 60
+    # attempts per server (~2 min), leaving a live relay that cannot publish.
+    connecting = asyncio.create_task(
+        nc.connect(settings.nats_servers, max_reconnect_attempts=-1, error_cb=_log_nats_error)
+    )
+    relaying = asyncio.create_task(relay.start())
     try:
-        await relay.start()
+        await asyncio.wait({connecting, relaying}, return_when=asyncio.FIRST_COMPLETED)
+        if connecting.done():
+            connecting.result()  # raises on errors not worth retrying, e.g. a bad URL
+        await relaying
     finally:
+        connecting.cancel()
+        relaying.cancel()
+        await asyncio.gather(connecting, relaying, return_exceptions=True)
         try:
             await _close_nats(nc)
         finally:
             await engine.dispose()
-        logging.getLogger(__name__).info("Relay shutdown complete")
+        logger.info("Relay shutdown complete")
 
 
 async def _close_nats(nc: NatsClient) -> None:
-    """Drain and close the client. drain() raises unless it is connected."""
+    """
+    Close the client, whatever its state.
+
+    No drain(): every publish has been awaited, so nothing is in flight. The
+    timeout covers a server that no longer reads its socket, where close()
+    would wait forever.
+    """
     try:
-        if nc.is_connected:
-            await nc.drain()
-    finally:
-        await nc.close()
+        async with asyncio.timeout(_NATS_CLOSE_TIMEOUT):
+            await nc.close()
+    except TimeoutError:
+        logger.warning("NATS did not close within %.0fs, giving up", _NATS_CLOSE_TIMEOUT)
+
+
+async def _log_nats_error(exc: Exception) -> None:
+    """One line per failed reconnect, instead of nats-py's default traceback."""
+    logger.warning("NATS client error: %r", exc)
 
 
 async def _run_cleanup(settings: OutboxSettings) -> int:
@@ -240,6 +287,15 @@ async def _run_cleanup(settings: OutboxSettings) -> int:
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         return await purge_published_events(session_factory, settings.retention_days)
+    finally:
+        await engine.dispose()
+
+
+async def _run_inbox_cleanup(settings: OutboxSettings) -> int:
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        return await purge_inbox_events(session_factory, settings.inbox_retention_days)
     finally:
         await engine.dispose()
 

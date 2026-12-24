@@ -8,7 +8,7 @@ Metrics exposed
 ---------------
 outbox_events_pending (Gauge):
     Current number of events in status='pending'.
-    Updated after each relay tick.
+    Refreshed every 5 seconds, including while NATS is down.
     Alert: outbox_events_pending > threshold for > N minutes indicates
     the relay is not running or NATS is down.
 

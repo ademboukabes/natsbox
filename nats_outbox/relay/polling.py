@@ -93,11 +93,11 @@ WAL tailing:
 import asyncio
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..core.models import OutboxEvent
@@ -118,6 +118,9 @@ else:
         _METRICS_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+# Counting pending rows scans the whole backlog: too costly to do on every tick.
+_PENDING_GAUGE_INTERVAL = 5.0
 
 
 class PollingRelay(BaseRelay):
@@ -155,7 +158,8 @@ class PollingRelay(BaseRelay):
         self._settings = settings
         self._metrics = metrics
         self._running = False
-        self._nats_was_connected = True
+        self._nats_was_connected: bool | None = None
+        self._pending_gauge_due = 0.0
 
     # ── Lifecycle ──────────────────────────────────────────────────────────
 
@@ -179,7 +183,8 @@ class PollingRelay(BaseRelay):
         try:
             while self._running:
                 try:
-                    if not await self._nats_ready():
+                    await self._refresh_pending_gauge()
+                    if not self._nats_ready():
                         await asyncio.sleep(self._settings.polling_interval)
                         continue
                     processed = await self._tick()
@@ -209,24 +214,17 @@ class PollingRelay(BaseRelay):
         self._running = False
         logger.info("PollingRelay stop requested — will exit after current tick")
 
-    async def _nats_ready(self) -> bool:
-        """
-        Whether NATS is connected, logging only when the state changes.
-
-        While it is down, the pending gauge is still refreshed so backlog
-        alerts keep working during an outage.
-        """
+    def _nats_ready(self) -> bool:
+        """Whether NATS is connected, logging only when the state changes."""
         connected = self._publisher.is_connected
         if connected != self._nats_was_connected:
-            self._nats_was_connected = connected
             if connected:
-                logger.info("NATS connection restored, resuming")
+                logger.info("NATS connected, publishing")
+            elif self._nats_was_connected is None:
+                logger.info("Waiting for the NATS connection")
             else:
                 logger.warning("NATS disconnected, events stay pending until it is back")
-
-        if not connected and self._metrics:
-            async with self._session_factory() as session:
-                await self._update_pending_gauge(session)
+            self._nats_was_connected = connected
         return connected
 
     # ── Core tick ─────────────────────────────────────────────────────────
@@ -244,8 +242,6 @@ class PollingRelay(BaseRelay):
         events handled so far are committed first; the rest of the batch is
         left untouched for a later tick.
         """
-        interrupted: PublisherUnavailableError | None = None
-
         async with self._session_factory() as session, session.begin():
             now = datetime.now(tz=UTC)
 
@@ -284,22 +280,45 @@ class PollingRelay(BaseRelay):
             #   handles this correctly via idempotent re-publish.
             # - If NATS is unreachable, stop at the first failing event instead
             #   of paying a publish timeout per event while holding the locks.
-            processed = 0
-            for event in events:
-                processed += 1
-                try:
-                    await self._process_event(event)
-                except PublisherUnavailableError as exc:
-                    interrupted = exc
-                    break
-
-            # Update metrics for pending count
-            if self._metrics:
-                await self._update_pending_gauge(session)
+            interrupted = await self._publish_batch(events)
 
         if interrupted is not None:
             raise interrupted
-        return processed
+        return len(events)
+
+    async def _publish_batch(
+        self, events: Sequence[OutboxEvent]
+    ) -> PublisherUnavailableError | None:
+        """
+        Publish a batch with up to publish_concurrency publishes in flight.
+
+        Each worker takes a whole aggregate at a time, so events of one
+        aggregate are never in flight together and keep their order.
+
+        Returns the error if NATS went away; events not yet started are then
+        left untouched.
+        """
+        concurrency = self._settings.publish_concurrency
+        groups = [events] if concurrency == 1 else _group_by_aggregate(events)
+        remaining = iter(groups)
+        interrupted: PublisherUnavailableError | None = None
+
+        async def worker() -> None:
+            nonlocal interrupted
+            for group in remaining:
+                for event in group:
+                    if interrupted is not None:
+                        return
+                    try:
+                        await self._process_event(event)
+                    except PublisherUnavailableError as exc:
+                        interrupted = exc
+                        return
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(concurrency, len(groups))):
+                tasks.create_task(worker())
+        return interrupted
 
     async def _process_event(self, event: OutboxEvent) -> None:
         """
@@ -399,24 +418,37 @@ class PollingRelay(BaseRelay):
 
     # ── Internal helpers ───────────────────────────────────────────────────
 
-    async def _update_pending_gauge(self, session: AsyncSession) -> None:
-        """Update the Prometheus pending events gauge."""
-        from sqlalchemy import func
-        from sqlalchemy import select as sa_select
+    async def _refresh_pending_gauge(self) -> None:
+        """
+        Update the pending gauge, at most every _PENDING_GAUGE_INTERVAL seconds.
 
-        if not self._metrics:
+        Called on every loop, so it stays right when the outbox is idle or NATS
+        is down. Uses its own session: a failure here must not affect a batch.
+        """
+        now = asyncio.get_running_loop().time()
+        if not self._metrics or now < self._pending_gauge_due:
             return
+        self._pending_gauge_due = now + _PENDING_GAUGE_INTERVAL
         try:
-            result = await session.execute(
-                sa_select(func.count()).where(OutboxEvent.status == "pending")
-            )
-            count = result.scalar_one()
-            self._metrics.events_pending.set(count)
+            async with self._session_factory() as session:
+                count = await session.scalar(
+                    select(func.count()).where(OutboxEvent.status == "pending")
+                )
+            self._metrics.events_pending.set(count or 0)
         except Exception:
             logger.debug("Failed to update pending gauge", exc_info=True)
 
 
 # ── Pure helper functions ──────────────────────────────────────────────────────
+
+
+def _group_by_aggregate(events: Iterable[OutboxEvent]) -> list[list[OutboxEvent]]:
+    """Split events by aggregate, keeping order. No aggregate_id: a group of its own."""
+    groups: dict[object, list[OutboxEvent]] = {}
+    for event in events:
+        key = event.id if event.aggregate_id is None else (event.aggregate_type, event.aggregate_id)
+        groups.setdefault(key, []).append(event)
+    return list(groups.values())
 
 
 def _backoff(retry_count: int, base: float = 2.0, cap: float = 300.0) -> float:

@@ -27,11 +27,14 @@ class OutboxSettings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        # Validation errors would otherwise print DSNs, passwords included.
+        hide_input_in_errors=True,
     )
 
     # ── Database ────────────────────────────────────────────────────────────
     database_url: str = Field(
         ...,
+        repr=False,
         description=(
             "SQLAlchemy async DSN. Must use the asyncpg driver: "
             "postgresql+asyncpg://user:pass@host:port/dbname"
@@ -52,6 +55,7 @@ class OutboxSettings(BaseSettings):
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
         default="nats://localhost:4222",
+        repr=False,
         description=(
             "NATS server URL, or a comma-separated list of URLs for a cluster. "
             "Supports nats://, tls://, and ws:// schemes."
@@ -64,6 +68,17 @@ class OutboxSettings(BaseSettings):
             "Seconds to wait for a JetStream ACK before the publish is considered "
             "failed. A timeout interrupts the current batch (NATS is treated as "
             "unavailable) and the event is retried with backoff."
+        ),
+    )
+
+    publish_concurrency: int = Field(
+        default=1,
+        ge=1,
+        le=256,
+        description=(
+            "Maximum number of publishes in flight at once. 1 publishes strictly one "
+            "by one. Above 1, events of the same aggregate still go out in order, but "
+            "different aggregates (and events without aggregate_id) may interleave."
         ),
     )
 
@@ -107,6 +122,16 @@ class OutboxSettings(BaseSettings):
         ),
     )
 
+    inbox_retention_days: int = Field(
+        default=30,
+        ge=1,
+        description=(
+            "Inbox rows older than this many days are deleted by "
+            "`nats-outbox inbox cleanup`. Must exceed the longest delay after which an "
+            "event can still be redelivered, or that event would be processed twice."
+        ),
+    )
+
     # ── NATS JetStream deduplication ─────────────────────────────────────────
     jetstream_dedup_window: int = Field(
         default=120,
@@ -143,7 +168,6 @@ class OutboxSettings(BaseSettings):
         if not v.startswith("postgresql+asyncpg://"):
             raise ValueError(
                 "database_url must use the asyncpg driver: "
-                "postgresql+asyncpg://user:pass@host:port/dbname. "
-                f"Got: {v!r}"
+                "postgresql+asyncpg://user:pass@host:port/dbname"
             )
         return v

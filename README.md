@@ -72,7 +72,7 @@ pip install "nats-outbox[cli,metrics]"
 
 ### 2. Create the Outbox Table
 
-Apply [migrations/001_create_outbox_events.sql](migrations/001_create_outbox_events.sql) (or integrate with Alembic — see the [Alembic guide](https://ademboukabes.github.io/natsbox/guides/alembic-integration/)), or bootstrap tables in dev:
+Apply [migrations/001_create_outbox_events.sql](migrations/001_create_outbox_events.sql) and [002](migrations/002_add_inbox_cleanup_index.sql) (or integrate with Alembic — see the [Alembic guide](https://ademboukabes.github.io/natsbox/guides/alembic-integration/)), or bootstrap tables in dev:
 
 ```python
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -121,6 +121,9 @@ nats-outbox relay requeue
 
 # Delete published events older than OUTBOX_RETENTION_DAYS (e.g. from cron)
 nats-outbox relay cleanup
+
+# On the consumer side, delete old inbox rows
+nats-outbox inbox cleanup
 ```
 
 ### 5. Deduplicate on the Consumer Side (Optional Inbox Pattern)

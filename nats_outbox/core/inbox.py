@@ -50,7 +50,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, DateTime, Index, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -71,6 +71,8 @@ class InboxEvent(Base):
             "consumer_group",
             name="uq_inbox_event_consumer",
         ),
+        # Retention: DELETE WHERE processed_at < cutoff
+        Index("idx_inbox_cleanup", "processed_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

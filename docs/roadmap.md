@@ -1,6 +1,6 @@
 # Roadmap
 
-`nats-outbox` is actively maintained and used in production. Here is what is planned for future releases.
+`nats-outbox` is actively maintained and currently in alpha. Here is what is planned for future releases.
 
 ## V1 — Stabilization and Ecosystem (Current Focus)
 

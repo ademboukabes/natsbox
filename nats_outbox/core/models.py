@@ -120,6 +120,7 @@ class OutboxEvent(Base):
         PG_UUID(as_uuid=True),
         nullable=False,
         default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
         comment=(
             "Business identifier. Exposed to consumers for idempotence (Inbox Pattern). "
             "Also used verbatim as the NATS Nats-Msg-Id header — stable across retries "
@@ -137,6 +138,7 @@ class OutboxEvent(Base):
         JSONB,
         nullable=False,
         default=dict,
+        server_default=text("'{}'"),
         comment=(
             "NATS message headers. Always includes Nats-Msg-Id=event_id. "
             "Extend with tracing headers (traceparent, X-Correlation-Id) as needed."
@@ -155,12 +157,14 @@ class OutboxEvent(Base):
         String(20),
         nullable=False,
         default="pending",
+        server_default="pending",
         comment="State machine: pending → published | failed.",
     )
     retry_count: Mapped[int] = mapped_column(
         SmallInteger,
         nullable=False,
         default=0,
+        server_default=text("0"),
         comment=(
             "Number of failed publish attempts so far. "
             "V1 trade-off: max_retries is a global setting (OutboxSettings), "

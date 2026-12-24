@@ -19,6 +19,7 @@ All environment variables must be prefixed with `OUTBOX_`.
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `OUTBOX_POLLING_INTERVAL` | `float` | `1.0` | The number of seconds the Relay will sleep when the outbox is completely empty. Lowering this reduces idle latency but increases database read load. |
+| `OUTBOX_PUBLISH_CONCURRENCY` | `int` | `1` | Maximum number of publishes in flight at once. See [Throughput](../guides/deploying-the-relay.md#throughput). |
 | `OUTBOX_BATCH_SIZE` | `int` | `100` | The maximum number of events fetched from the database in a single tick. Increase for higher throughput, but avoid excessively large batches that hold DB locks too long. |
 
 ## Reliability and Retries
@@ -33,6 +34,7 @@ All environment variables must be prefixed with `OUTBOX_`.
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `OUTBOX_RETENTION_DAYS` | `int` | `7` | Events marked as `published` are kept in the table for debugging. `nats-outbox relay cleanup` deletes published events older than this many days; it runs once and exits, so schedule it (e.g. a daily cron job). |
+| `OUTBOX_INBOX_RETENTION_DAYS` | `int` | `30` | `nats-outbox inbox cleanup` deletes inbox rows older than this many days. Must exceed the longest delay after which an event can still be redelivered. |
 
 ## Observability
 

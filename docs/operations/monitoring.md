@@ -8,7 +8,7 @@ These metrics allow you to monitor the health, throughput, and latency of your o
 
 | Metric | Type | Description |
 |---|---|---|
-| `outbox_events_pending` | `Gauge` | The current number of events in the database with `status = 'pending'`. A constantly rising number indicates the Relay cannot keep up with the Application. |
+| `outbox_events_pending` | `Gauge` | The current number of events in the database with `status = 'pending'`, refreshed every 5 seconds. A constantly rising number indicates the Relay cannot keep up with the Application. |
 | `outbox_events_published_total` | `Counter` | The total number of events successfully published and ACKed by JetStream since the Relay started. |
 | `outbox_events_failed_total` | `Counter` | The total number of events that have reached `OUTBOX_MAX_RETRIES` and were dead-lettered (`status = 'failed'`). |
 | `outbox_publish_latency_seconds` | `Histogram` | The time it takes for an event to be published, measured from `created_at` to the moment JetStream returns the ACK. This tracks end-to-end latency. |

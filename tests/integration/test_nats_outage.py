@@ -8,6 +8,10 @@ disturbing the session-scoped connection used by other tests.
 
 import asyncio
 import contextlib
+import os
+import signal
+import subprocess
+import sys
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
@@ -16,6 +20,7 @@ from urllib.parse import urlparse
 
 import nats
 import pytest
+from nats.aio.client import Client as NatsClient
 from prometheus_client import CollectorRegistry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -25,6 +30,7 @@ from nats_outbox.core.models import OutboxEvent
 from nats_outbox.core.outbox import outbox_transaction
 from nats_outbox.observability.metrics import OutboxMetrics
 from nats_outbox.publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
+from nats_outbox.relay import polling
 from nats_outbox.relay.polling import PollingRelay
 from nats_outbox.settings import OutboxSettings
 from tests.conftest import ensure_stream
@@ -36,6 +42,8 @@ class NatsProxy:
     """TCP proxy to NATS that can be cut and restored on the same port."""
 
     def __init__(self, upstream_url: str) -> None:
+        self._thawed = asyncio.Event()
+        self._thawed.set()
         url = urlparse(upstream_url)
         self._upstream = (url.hostname, url.port)
         self._server: asyncio.Server | None = None
@@ -57,16 +65,23 @@ class NatsProxy:
         for writer in list(self._writers):
             writer.close()
 
+    def freeze(self) -> None:
+        """Keep connections open but stop reading, like a hung server."""
+        self._thawed.clear()
+
+    def thaw(self) -> None:
+        self._thawed.set()
+
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         up_reader, up_writer = await asyncio.open_connection(*self._upstream)
         self._writers |= {writer, up_writer}
         await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer))
         self._writers -= {writer, up_writer}
 
-    @staticmethod
-    async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(OSError):
             while data := await reader.read(65536):
+                await self._thawed.wait()
                 writer.write(data)
                 await writer.drain()
         writer.close()
@@ -120,6 +135,7 @@ async def test_relay_waits_out_outage_then_publishes(
     publisher = await NatsPublisher.from_nats_client(client, publish_timeout=0.5)
     publish = AsyncMock(wraps=publisher.publish)
     monkeypatch.setattr(publisher, "publish", publish)
+    monkeypatch.setattr(polling, "_PENDING_GAUGE_INTERVAL", 0.05)
     registry = CollectorRegistry()
     metrics = OutboxMetrics(registry=registry)
     relay = PollingRelay(session_factory, publisher, settings, metrics=metrics)
@@ -176,7 +192,7 @@ async def test_cli_relay_never_stops_reconnecting(
     settings: OutboxSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect = AsyncMock(side_effect=RuntimeError("stop here"))
-    monkeypatch.setattr(nats, "connect", connect)
+    monkeypatch.setattr(NatsClient, "connect", connect)
 
     with pytest.raises(RuntimeError, match="stop here"):
         await cli._start_polling_relay(settings)
@@ -206,3 +222,44 @@ async def test_close_nats_works_in_every_connection_state(proxy: NatsProxy, stat
     await cli._close_nats(client)
 
     assert client.is_closed
+
+
+async def test_close_nats_gives_up_on_a_hung_server(
+    proxy: NatsProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_NATS_CLOSE_TIMEOUT", 0.2)
+    client = await nats.connect(proxy.url, error_cb=_ignore_error, allow_reconnect=False)
+    proxy.freeze()
+
+    async def flood() -> None:
+        while True:
+            await client.publish("test.hung", b"x" * 500_000)
+
+    # Fill the socket buffers until publishing blocks, so close() cannot flush.
+    flooding = asyncio.create_task(flood())
+    await asyncio.sleep(0.3)
+    try:
+        await asyncio.wait_for(cli._close_nats(client), timeout=3)
+    finally:
+        flooding.cancel()
+        proxy.thaw()
+
+
+def test_relay_stops_cleanly_while_nats_is_down_at_startup(db_url: str) -> None:
+    env = {**os.environ, "OUTBOX_DATABASE_URL": db_url, "OUTBOX_NATS_URL": "nats://127.0.0.1:1"}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "nats_outbox.cli", "relay", "start"],
+        env=env,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stderr is not None
+        for line in process.stderr:
+            if "Waiting for the NATS connection" in line:
+                break
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()
+        process.communicate()

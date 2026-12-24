@@ -96,7 +96,7 @@ alembic upgrade head
 
 ## Notes
 
-- **Do not apply** `migrations/001_create_outbox_events.sql` if you use Alembic
+- **Do not apply** the files in `migrations/` if you use Alembic
   — you will end up with duplicate tables or conflicts.
 - If you add the `updated_at` trigger via the DDL event listener in
   `nats_outbox.core.models` (available in `nats-outbox >= 0.2.0`), the trigger

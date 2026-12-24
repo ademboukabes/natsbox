@@ -5,7 +5,7 @@ Design principles
 -----------------
 1. **Framework-agnostic**: this module has zero FastAPI dependency. It only
    requires a SQLAlchemy AsyncSession. FastAPI integration is a thin layer
-   on top (see examples/fastapi_integration.py).
+   on top (see examples/fastapi_app.py).
 
 2. **Single transaction**: both domain objects and outbox events are committed
    atomically in one SQL COMMIT. If the commit fails, neither is persisted —
@@ -254,6 +254,8 @@ async def outbox_transaction(
         yield tx
         await tx.flush_events()
         await session.commit()
-    except Exception:
+    except BaseException:
+        # BaseException: a cancelled block (client gone, asyncio.timeout) must not
+        # leave domain rows in the session for a later commit without their event.
         await session.rollback()
         raise

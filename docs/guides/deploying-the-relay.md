@@ -95,6 +95,21 @@ If NATS goes down, the Relay keeps trying to reconnect with no limit and resumes
 
 If you build the relay yourself instead of using the CLI, connect with `nats.connect(..., max_reconnect_attempts=-1)` and create the publisher with `NatsPublisher.from_nats_client(nc)` to get the same behaviour.
 
+### Throughput
+
+By default the Relay publishes one event at a time and waits for each ACK, so the network round trip to NATS sets the limit: at 5 ms, expect fewer than 200 events per second per Relay.
+
+Raise `OUTBOX_PUBLISH_CONCURRENCY` (for example to `32`) to publish in parallel. Within one Relay, events sharing the same `aggregate_type` and `aggregate_id` are still published in order. Different aggregates, and events without an `aggregate_id`, may interleave. If NATS stops answering while the connection stays up, up to that many events lose one attempt.
+
+### Scheduled cleanup
+
+Neither table is purged automatically. Schedule both commands, for example daily:
+
+```bash
+nats-outbox relay cleanup   # published events, producer database
+nats-outbox inbox cleanup   # processed events, consumer database
+```
+
 ### Horizontal Scaling and Concurrency
 
 In the Kubernetes manifest above, we set `replicas: 2`. 
