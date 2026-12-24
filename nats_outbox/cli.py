@@ -23,6 +23,7 @@ except ImportError:
     sys.exit(1)
 
 import nats
+from nats.aio.client import Client as NatsClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
@@ -218,10 +219,20 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     try:
         await relay.start()
     finally:
-        await nc.drain()
-        await nc.close()
-        await engine.dispose()
+        try:
+            await _close_nats(nc)
+        finally:
+            await engine.dispose()
         logging.getLogger(__name__).info("Relay shutdown complete")
+
+
+async def _close_nats(nc: NatsClient) -> None:
+    """Drain and close the client. drain() raises unless it is connected."""
+    try:
+        if nc.is_connected:
+            await nc.drain()
+    finally:
+        await nc.close()
 
 
 async def _run_cleanup(settings: OutboxSettings) -> int:

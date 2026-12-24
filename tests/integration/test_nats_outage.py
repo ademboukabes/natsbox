@@ -183,3 +183,26 @@ async def test_cli_relay_never_stops_reconnecting(
 
     assert connect.await_args is not None
     assert connect.await_args.kwargs["max_reconnect_attempts"] == -1
+
+
+@pytest.mark.parametrize("state", ["connected", "reconnecting", "closed"])
+async def test_close_nats_works_in_every_connection_state(proxy: NatsProxy, state: str) -> None:
+    client = await nats.connect(
+        proxy.url,
+        max_reconnect_attempts=-1,
+        reconnect_time_wait=0.05,
+        error_cb=_ignore_error,
+    )
+
+    async def reconnecting() -> bool:
+        return client.is_reconnecting
+
+    if state == "reconnecting":
+        await proxy.down()
+        await _until(reconnecting)
+    elif state == "closed":
+        await client.close()
+
+    await cli._close_nats(client)
+
+    assert client.is_closed
