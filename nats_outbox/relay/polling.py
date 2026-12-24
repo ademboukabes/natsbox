@@ -97,7 +97,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..core.models import OutboxEvent
@@ -118,6 +118,9 @@ else:
         _METRICS_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+# Counting pending rows scans the whole backlog: too costly to do on every tick.
+_PENDING_GAUGE_INTERVAL = 5.0
 
 
 class PollingRelay(BaseRelay):
@@ -155,7 +158,8 @@ class PollingRelay(BaseRelay):
         self._settings = settings
         self._metrics = metrics
         self._running = False
-        self._nats_was_connected = True
+        self._nats_was_connected: bool | None = None
+        self._pending_gauge_due = 0.0
 
     # ── Lifecycle ──────────────────────────────────────────────────────────
 
@@ -179,7 +183,8 @@ class PollingRelay(BaseRelay):
         try:
             while self._running:
                 try:
-                    if not await self._nats_ready():
+                    await self._refresh_pending_gauge()
+                    if not self._nats_ready():
                         await asyncio.sleep(self._settings.polling_interval)
                         continue
                     processed = await self._tick()
@@ -209,24 +214,17 @@ class PollingRelay(BaseRelay):
         self._running = False
         logger.info("PollingRelay stop requested — will exit after current tick")
 
-    async def _nats_ready(self) -> bool:
-        """
-        Whether NATS is connected, logging only when the state changes.
-
-        While it is down, the pending gauge is still refreshed so backlog
-        alerts keep working during an outage.
-        """
+    def _nats_ready(self) -> bool:
+        """Whether NATS is connected, logging only when the state changes."""
         connected = self._publisher.is_connected
         if connected != self._nats_was_connected:
-            self._nats_was_connected = connected
             if connected:
-                logger.info("NATS connection restored, resuming")
+                logger.info("NATS connected, publishing")
+            elif self._nats_was_connected is None:
+                logger.info("Waiting for the NATS connection")
             else:
                 logger.warning("NATS disconnected, events stay pending until it is back")
-
-        if not connected and self._metrics:
-            async with self._session_factory() as session:
-                await self._update_pending_gauge(session)
+            self._nats_was_connected = connected
         return connected
 
     # ── Core tick ─────────────────────────────────────────────────────────
@@ -292,10 +290,6 @@ class PollingRelay(BaseRelay):
                 except PublisherUnavailableError as exc:
                     interrupted = exc
                     break
-
-            # Update metrics for pending count
-            if self._metrics:
-                await self._update_pending_gauge(session)
 
         if interrupted is not None:
             raise interrupted
@@ -399,19 +393,23 @@ class PollingRelay(BaseRelay):
 
     # ── Internal helpers ───────────────────────────────────────────────────
 
-    async def _update_pending_gauge(self, session: AsyncSession) -> None:
-        """Update the Prometheus pending events gauge."""
-        from sqlalchemy import func
-        from sqlalchemy import select as sa_select
+    async def _refresh_pending_gauge(self) -> None:
+        """
+        Update the pending gauge, at most every _PENDING_GAUGE_INTERVAL seconds.
 
-        if not self._metrics:
+        Called on every loop, so it stays right when the outbox is idle or NATS
+        is down. Uses its own session: a failure here must not affect a batch.
+        """
+        now = asyncio.get_running_loop().time()
+        if not self._metrics or now < self._pending_gauge_due:
             return
+        self._pending_gauge_due = now + _PENDING_GAUGE_INTERVAL
         try:
-            result = await session.execute(
-                sa_select(func.count()).where(OutboxEvent.status == "pending")
-            )
-            count = result.scalar_one()
-            self._metrics.events_pending.set(count)
+            async with self._session_factory() as session:
+                count = await session.scalar(
+                    select(func.count()).where(OutboxEvent.status == "pending")
+                )
+            self._metrics.events_pending.set(count or 0)
         except Exception:
             logger.debug("Failed to update pending gauge", exc_info=True)
 
