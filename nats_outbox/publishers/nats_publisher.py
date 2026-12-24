@@ -30,8 +30,9 @@ A publish is considered failed if:
 
 The first two are raised as PublisherUnavailableError: NATS itself is down,
 so the relay stops the current batch rather than failing every event in it.
-The relay increments retry_count, schedules a backoff, and will retry on a
-later tick. The relay is responsible for the retry loop — the publisher is
+If the connection itself is down, the relay waits for it to come back without
+charging the event. Otherwise it increments retry_count, schedules a backoff, and
+retries on a later tick. The relay is responsible for the retry loop — the publisher is
 stateless and single-attempt.
 """
 
@@ -94,6 +95,7 @@ class NatsPublisher:
         js: JetStreamContext,
         *,
         publish_timeout: float = 5.0,
+        client: NatsClient | None = None,
     ) -> None:
         """
         Parameters
@@ -103,9 +105,24 @@ class NatsPublisher:
         publish_timeout:
             Seconds to wait for a JetStream ACK. After this, a TimeoutError
             is raised and the relay will retry with backoff.
+        client:
+            The NATS client behind `js`. Lets the relay see that NATS is down
+            and wait, instead of spending retry attempts. from_nats_client()
+            sets it for you.
         """
         self._js = js
+        self._client = client
         self._publish_timeout = publish_timeout
+
+    @property
+    def is_connected(self) -> bool:
+        """
+        Whether the NATS client currently has a live connection.
+
+        Always True when no client was given: the state is then unknown, and
+        a failing publish() is the only signal available.
+        """
+        return self._client is None or bool(self._client.is_connected)
 
     async def publish(self, event: OutboxEvent) -> None:
         """
@@ -193,8 +210,10 @@ class NatsPublisher:
 
         Usage::
 
-            nc = await nats.connect("nats://localhost:4222")
+            # -1: without it, nats-py closes the client for good after ~2 minutes
+            # of outage, and the relay can never publish again.
+            nc = await nats.connect("nats://localhost:4222", max_reconnect_attempts=-1)
             publisher = await NatsPublisher.from_nats_client(nc)
         """
         js = nc.jetstream()
-        return cls(js, publish_timeout=publish_timeout)
+        return cls(js, publish_timeout=publish_timeout, client=nc)

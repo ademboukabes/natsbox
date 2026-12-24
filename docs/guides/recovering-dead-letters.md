@@ -1,6 +1,6 @@
 # Recovering Dead Letters
 
-When the Relay fails to publish an event to NATS JetStream (e.g., due to network issues or a missing stream configuration), it will retry exponentially. 
+When the Relay fails to publish an event to NATS JetStream (e.g., due to a missing stream configuration or a rejected message), it will retry exponentially. A lost NATS connection does not count as a failure: the Relay simply waits for it to come back.
 
 However, to prevent infinitely blocking faulty events, an event that fails `OUTBOX_MAX_RETRIES` times is considered a **Dead Letter**. Its status is updated to `failed`, and the Relay will stop attempting to process it.
 

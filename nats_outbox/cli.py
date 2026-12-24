@@ -23,6 +23,7 @@ except ImportError:
     sys.exit(1)
 
 import nats
+from nats.aio.client import Client as NatsClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
@@ -182,7 +183,9 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    nc = await nats.connect(settings.nats_servers)
+    # -1 = never give up. By default nats-py closes the client for good after 60
+    # attempts per server (~2 min), leaving a live relay that cannot publish.
+    nc = await nats.connect(settings.nats_servers, max_reconnect_attempts=-1)
     publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics
@@ -216,10 +219,20 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     try:
         await relay.start()
     finally:
-        await nc.drain()
-        await nc.close()
-        await engine.dispose()
+        try:
+            await _close_nats(nc)
+        finally:
+            await engine.dispose()
         logging.getLogger(__name__).info("Relay shutdown complete")
+
+
+async def _close_nats(nc: NatsClient) -> None:
+    """Drain and close the client. drain() raises unless it is connected."""
+    try:
+        if nc.is_connected:
+            await nc.drain()
+    finally:
+        await nc.close()
 
 
 async def _run_cleanup(settings: OutboxSettings) -> int:
