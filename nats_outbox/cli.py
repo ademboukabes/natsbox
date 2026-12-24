@@ -35,6 +35,8 @@ app = typer.Typer(
     name="nats-outbox",
     help="nats-outbox — Transactional Outbox relay for PostgreSQL + NATS JetStream",
     no_args_is_help=True,
+    # Locals include the settings, hence the database password.
+    pretty_exceptions_show_locals=False,
 )
 relay_app = typer.Typer(help="Relay worker commands")
 app.add_typer(relay_app, name="relay")

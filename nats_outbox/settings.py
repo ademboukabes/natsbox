@@ -27,11 +27,14 @@ class OutboxSettings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        # Validation errors would otherwise print DSNs, passwords included.
+        hide_input_in_errors=True,
     )
 
     # ── Database ────────────────────────────────────────────────────────────
     database_url: str = Field(
         ...,
+        repr=False,
         description=(
             "SQLAlchemy async DSN. Must use the asyncpg driver: "
             "postgresql+asyncpg://user:pass@host:port/dbname"
@@ -52,6 +55,7 @@ class OutboxSettings(BaseSettings):
     # ── NATS ────────────────────────────────────────────────────────────────
     nats_url: str = Field(
         default="nats://localhost:4222",
+        repr=False,
         description=(
             "NATS server URL, or a comma-separated list of URLs for a cluster. "
             "Supports nats://, tls://, and ws:// schemes."
@@ -143,7 +147,6 @@ class OutboxSettings(BaseSettings):
         if not v.startswith("postgresql+asyncpg://"):
             raise ValueError(
                 "database_url must use the asyncpg driver: "
-                "postgresql+asyncpg://user:pass@host:port/dbname. "
-                f"Got: {v!r}"
+                "postgresql+asyncpg://user:pass@host:port/dbname"
             )
         return v
