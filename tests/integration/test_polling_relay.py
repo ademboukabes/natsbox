@@ -836,3 +836,21 @@ async def test_relay_stop_ends_start_gracefully(
 
     await relay.stop()
     await asyncio.wait_for(task, timeout=settings.polling_interval * 10)
+
+
+# ── Test 15: Cancelled transaction ────────────────────────────────────────────
+
+
+async def test_outbox_transaction_rolls_back_when_cancelled(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A timed-out block must not leave its rows to a later commit on the session."""
+    async with session_factory() as session:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2), outbox_transaction(session) as tx:
+                tx.add(OutboxEvent(subject="test.domain_row", payload={}))
+                await session.flush()
+                await asyncio.sleep(5)
+        await session.commit()
+
+        assert (await session.scalars(select(OutboxEvent))).all() == []
