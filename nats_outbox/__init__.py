@@ -21,7 +21,7 @@ from .relay.cleanup import purge_inbox_events, purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "Base",
     "InboxDeduplicator",

@@ -3,8 +3,9 @@
 FastAPI Example with nats-outbox.
 
 Run this example:
-1. Ensure Postgres and NATS are running locally.
-2. OUTBOX_DATABASE_URL="postgresql+asyncpg://outbox:outbox@localhost:5432/outbox_test" \
+1. Start Postgres and NATS with `make up`, then create a stream for the events:
+   nats stream add USERS --subjects "user.*" --defaults
+2. OUTBOX_DATABASE_URL="postgresql+asyncpg://user:password@localhost:5444/outbox_db" \
    uvicorn examples.fastapi_app:app --reload
 3. In another terminal, start the relay:
    OUTBOX_DATABASE_URL="..." nats-outbox relay start
@@ -42,7 +43,7 @@ class User(Base):
 
 # Update this URL to match your local PostgreSQL instance
 DATABASE_URL = os.getenv(
-    "OUTBOX_DATABASE_URL", "postgresql+asyncpg://outbox:outbox@localhost:5432/outbox_test"
+    "OUTBOX_DATABASE_URL", "postgresql+asyncpg://user:password@localhost:5444/outbox_db"
 )
 engine = create_async_engine(DATABASE_URL)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
