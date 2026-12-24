@@ -93,7 +93,7 @@ WAL tailing:
 import asyncio
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Optional
 
@@ -242,8 +242,6 @@ class PollingRelay(BaseRelay):
         events handled so far are committed first; the rest of the batch is
         left untouched for a later tick.
         """
-        interrupted: PublisherUnavailableError | None = None
-
         async with self._session_factory() as session, session.begin():
             now = datetime.now(tz=UTC)
 
@@ -282,18 +280,45 @@ class PollingRelay(BaseRelay):
             #   handles this correctly via idempotent re-publish.
             # - If NATS is unreachable, stop at the first failing event instead
             #   of paying a publish timeout per event while holding the locks.
-            processed = 0
-            for event in events:
-                processed += 1
-                try:
-                    await self._process_event(event)
-                except PublisherUnavailableError as exc:
-                    interrupted = exc
-                    break
+            interrupted = await self._publish_batch(events)
 
         if interrupted is not None:
             raise interrupted
-        return processed
+        return len(events)
+
+    async def _publish_batch(
+        self, events: Sequence[OutboxEvent]
+    ) -> PublisherUnavailableError | None:
+        """
+        Publish a batch with up to publish_concurrency publishes in flight.
+
+        Each worker takes a whole aggregate at a time, so events of one
+        aggregate are never in flight together and keep their order.
+
+        Returns the error if NATS went away; events not yet started are then
+        left untouched.
+        """
+        concurrency = self._settings.publish_concurrency
+        groups = [events] if concurrency == 1 else _group_by_aggregate(events)
+        remaining = iter(groups)
+        interrupted: PublisherUnavailableError | None = None
+
+        async def worker() -> None:
+            nonlocal interrupted
+            for group in remaining:
+                for event in group:
+                    if interrupted is not None:
+                        return
+                    try:
+                        await self._process_event(event)
+                    except PublisherUnavailableError as exc:
+                        interrupted = exc
+                        return
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(concurrency, len(groups))):
+                tasks.create_task(worker())
+        return interrupted
 
     async def _process_event(self, event: OutboxEvent) -> None:
         """
@@ -415,6 +440,15 @@ class PollingRelay(BaseRelay):
 
 
 # ── Pure helper functions ──────────────────────────────────────────────────────
+
+
+def _group_by_aggregate(events: Iterable[OutboxEvent]) -> list[list[OutboxEvent]]:
+    """Split events by aggregate, keeping order. No aggregate_id: a group of its own."""
+    groups: dict[object, list[OutboxEvent]] = {}
+    for event in events:
+        key = event.id if event.aggregate_id is None else (event.aggregate_type, event.aggregate_id)
+        groups.setdefault(key, []).append(event)
+    return list(groups.values())
 
 
 def _backoff(retry_count: int, base: float = 2.0, cap: float = 300.0) -> float:

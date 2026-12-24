@@ -525,24 +525,9 @@ async def test_relay_idempotent_on_lost_ack(
 
     assert total == 1, "Relay should process the pending event"
 
-    # Try to receive a second message — JetStream dedup should prevent it
-    try:
-        msg2 = await asyncio.wait_for(sub.next_msg(timeout=1.0), timeout=1.0)
-        # If we get here, dedup did NOT work
-        await msg2.ack()
-        # JetStream may still deliver it if dedup window is too small,
-        # but within 2 minutes (our default), this should not happen.
-        # We warn rather than fail to avoid flakiness with timing.
-        import warnings
-
-        warnings.warn(
-            "Received a second message after relay re-publish. "
-            "JetStream dedup may not be configured on this stream. "
-            "Ensure DuplicateWindow >= jetstream_dedup_window in your stream config.",
-            stacklevel=1,
-        )
-    except TimeoutError:
-        pass  # Expected: dedup absorbed the duplicate
+    # JetStream must have dropped the second publish
+    with pytest.raises(TimeoutError):
+        await sub.next_msg(timeout=1.0)
 
     # DB should show published
     async with session_factory() as session:
@@ -854,3 +839,66 @@ async def test_outbox_transaction_rolls_back_when_cancelled(
         await session.commit()
 
         assert (await session.scalars(select(OutboxEvent))).all() == []
+
+
+# ── Test 16: Concurrent publishing ────────────────────────────────────────────
+
+
+async def test_concurrent_publishing_keeps_order_within_aggregate(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: OutboxSettings,
+) -> None:
+    """Aggregates go out in parallel, but one aggregate never overlaps itself."""
+    async with session_factory() as session, outbox_transaction(session) as tx:
+        for aggregate in ("a", "b", "c"):
+            for seq in range(4):
+                tx.publish_event("test.concurrent", {"seq": seq}, aggregate_id=aggregate)
+
+    in_flight: list[str | None] = []
+    max_in_flight = 0
+    published: dict[str | None, list[int]] = {}
+
+    async def publish(event: OutboxEvent) -> None:
+        nonlocal max_in_flight
+        assert event.aggregate_id not in in_flight
+        in_flight.append(event.aggregate_id)
+        max_in_flight = max(max_in_flight, len(in_flight))
+        await asyncio.sleep(0.01)
+        in_flight.remove(event.aggregate_id)
+        published.setdefault(event.aggregate_id, []).append(event.payload["seq"])
+
+    publisher = MagicMock(spec=NatsPublisher)
+    publisher.publish = AsyncMock(side_effect=publish)
+    concurrent = settings.model_copy(update={"publish_concurrency": 2})
+
+    assert await PollingRelay(session_factory, publisher, concurrent)._tick() == 12
+
+    assert max_in_flight == 2
+    assert published == {name: [0, 1, 2, 3] for name in ("a", "b", "c")}
+
+
+async def test_concurrent_publishing_stops_on_outage(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: OutboxSettings,
+) -> None:
+    """At most publish_concurrency events are charged when NATS stops answering."""
+    from nats_outbox.publishers.nats_publisher import PublisherUnavailableError
+
+    async with session_factory() as session, outbox_transaction(session) as tx:
+        for _ in range(10):
+            tx.publish_event("test.concurrent.outage", {})
+
+    async def publish(_: OutboxEvent) -> None:
+        await asyncio.sleep(0.01)
+        raise PublisherUnavailableError("no ack")
+
+    publisher = MagicMock(spec=NatsPublisher)
+    publisher.publish = AsyncMock(side_effect=publish)
+    concurrent = settings.model_copy(update={"publish_concurrency": 3})
+
+    with pytest.raises(PublisherUnavailableError):
+        await PollingRelay(session_factory, publisher, concurrent)._tick()
+
+    async with session_factory() as session:
+        retries = (await session.scalars(select(OutboxEvent.retry_count))).all()
+    assert sorted(retries) == [0] * 7 + [1] * 3

@@ -71,6 +71,17 @@ class OutboxSettings(BaseSettings):
         ),
     )
 
+    publish_concurrency: int = Field(
+        default=1,
+        ge=1,
+        le=256,
+        description=(
+            "Maximum number of publishes in flight at once. 1 publishes strictly one "
+            "by one. Above 1, events of the same aggregate still go out in order, but "
+            "different aggregates (and events without aggregate_id) may interleave."
+        ),
+    )
+
     # ── Relay — Polling ─────────────────────────────────────────────────────
     polling_interval: float = Field(
         default=1.0,
