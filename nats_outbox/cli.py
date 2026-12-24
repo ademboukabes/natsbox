@@ -182,7 +182,9 @@ async def _start_polling_relay(settings: OutboxSettings) -> None:
     )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    nc = await nats.connect(settings.nats_servers)
+    # -1 = never give up. By default nats-py closes the client for good after 60
+    # attempts per server (~2 min), leaving a live relay that cannot publish.
+    nc = await nats.connect(settings.nats_servers, max_reconnect_attempts=-1)
     publisher = await NatsPublisher.from_nats_client(nc, publish_timeout=settings.publish_timeout)
 
     # Optional metrics

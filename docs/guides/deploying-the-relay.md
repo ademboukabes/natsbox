@@ -89,6 +89,12 @@ spec:
           name: metrics
 ```
 
+### NATS outages
+
+If NATS goes down, the Relay keeps trying to reconnect with no limit and resumes on its own. Meanwhile events stay `pending` and lose no retry attempts. The process stays alive during the outage, so alert on `outbox_events_pending` rather than on restarts. The same applies at startup: the Relay waits for NATS to become reachable.
+
+If you build the relay yourself instead of using the CLI, connect with `nats.connect(..., max_reconnect_attempts=-1)` and create the publisher with `NatsPublisher.from_nats_client(nc)` to get the same behaviour.
+
 ### Horizontal Scaling and Concurrency
 
 In the Kubernetes manifest above, we set `replicas: 2`. 

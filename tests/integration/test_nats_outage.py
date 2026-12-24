@@ -20,6 +20,7 @@ from prometheus_client import CollectorRegistry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from nats_outbox import cli
 from nats_outbox.core.models import OutboxEvent
 from nats_outbox.core.outbox import outbox_transaction
 from nats_outbox.observability.metrics import OutboxMetrics
@@ -169,3 +170,16 @@ async def test_connection_lost_during_publish_is_not_charged(
 
     event = await _fetch(session_factory, event_id)
     assert (event.status, event.retry_count, event.last_error) == ("pending", 0, None)
+
+
+async def test_cli_relay_never_stops_reconnecting(
+    settings: OutboxSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = AsyncMock(side_effect=RuntimeError("stop here"))
+    monkeypatch.setattr(nats, "connect", connect)
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await cli._start_polling_relay(settings)
+
+    assert connect.await_args is not None
+    assert connect.await_args.kwargs["max_reconnect_attempts"] == -1
