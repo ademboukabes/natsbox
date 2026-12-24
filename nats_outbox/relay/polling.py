@@ -61,6 +61,10 @@ Key design decisions
    Dead-lettered events require manual intervention: once the cause is
    fixed, requeue them with `nats-outbox relay requeue`.
 
+   A NATS outage must delay events, not dead-letter them: while the client is
+   disconnected the relay does not touch the outbox, and a publish that fails
+   because the connection dropped does not count as an attempt.
+
 5. Session-per-tick
    ~~~~~~~~~~~~~~~~~~
    Each tick creates and destroys its own AsyncSession (via the session factory).
@@ -151,6 +155,7 @@ class PollingRelay(BaseRelay):
         self._settings = settings
         self._metrics = metrics
         self._running = False
+        self._nats_was_connected = True
 
     # ── Lifecycle ──────────────────────────────────────────────────────────
 
@@ -174,6 +179,9 @@ class PollingRelay(BaseRelay):
         try:
             while self._running:
                 try:
+                    if not await self._nats_ready():
+                        await asyncio.sleep(self._settings.polling_interval)
+                        continue
                     processed = await self._tick()
                     if processed == 0:
                         # Outbox empty — sleep before next poll
@@ -200,6 +208,26 @@ class PollingRelay(BaseRelay):
         """Signal the relay to stop after the current tick completes."""
         self._running = False
         logger.info("PollingRelay stop requested — will exit after current tick")
+
+    async def _nats_ready(self) -> bool:
+        """
+        Whether NATS is connected, logging only when the state changes.
+
+        While it is down, the pending gauge is still refreshed so backlog
+        alerts keep working during an outage.
+        """
+        connected = self._publisher.is_connected
+        if connected != self._nats_was_connected:
+            self._nats_was_connected = connected
+            if connected:
+                logger.info("NATS connection restored, resuming")
+            else:
+                logger.warning("NATS disconnected, events stay pending until it is back")
+
+        if not connected and self._metrics:
+            async with self._session_factory() as session:
+                await self._update_pending_gauge(session)
+        return connected
 
     # ── Core tick ─────────────────────────────────────────────────────────
 
@@ -294,9 +322,12 @@ class PollingRelay(BaseRelay):
         try:
             await self._publisher.publish(event)
         except PublisherUnavailableError as exc:
-            # Charge the attempt to this event (so a subject that always times
-            # out still dead-letters), then let _tick() abort the batch.
-            self._record_failure(event, exc)
+            # Still connected: charge the attempt to this event, so a subject
+            # that always times out still dead-letters. Connection lost: not
+            # the event's fault, leave it untouched. Either way _tick() aborts
+            # the batch.
+            if self._publisher.is_connected:
+                self._record_failure(event, exc)
             raise
         except Exception as exc:
             self._record_failure(event, exc)
