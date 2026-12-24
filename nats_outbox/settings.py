@@ -111,6 +111,16 @@ class OutboxSettings(BaseSettings):
         ),
     )
 
+    inbox_retention_days: int = Field(
+        default=30,
+        ge=1,
+        description=(
+            "Inbox rows older than this many days are deleted by "
+            "`nats-outbox inbox cleanup`. Must exceed the longest delay after which an "
+            "event can still be redelivered, or that event would be processed twice."
+        ),
+    )
+
     # ── NATS JetStream deduplication ─────────────────────────────────────────
     jetstream_dedup_window: int = Field(
         default=120,

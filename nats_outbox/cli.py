@@ -27,7 +27,7 @@ from nats.aio.client import Client as NatsClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .publishers.nats_publisher import NatsPublisher
-from .relay.cleanup import purge_published_events
+from .relay.cleanup import purge_inbox_events, purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
@@ -40,6 +40,12 @@ app = typer.Typer(
 )
 relay_app = typer.Typer(help="Relay worker commands")
 app.add_typer(relay_app, name="relay")
+inbox_app = typer.Typer(help="Consumer inbox commands", no_args_is_help=True)
+app.add_typer(inbox_app, name="inbox")
+
+logger = logging.getLogger(__name__)
+
+_NATS_CLOSE_TIMEOUT = 5.0
 
 
 def _env_file_option() -> Any:
@@ -121,6 +127,23 @@ def cleanup(
     _configure_logging(log_level)
     deleted = asyncio.run(_run_cleanup(_load_settings(env_file)))
     typer.echo(f"Cleanup complete: {deleted} row(s) deleted.")
+
+
+@inbox_app.command("cleanup")
+def inbox_cleanup(
+    log_level: str = typer.Option("INFO", "--log-level", "-l"),
+    env_file: str | None = _env_file_option(),
+) -> None:
+    """
+    Delete inbox rows older than inbox_retention_days (one-shot, then exits).
+
+    Run it against the consumer's database. The retention must be longer than
+    an event can stay in the stream, otherwise a late redelivery is processed
+    twice.
+    """
+    _configure_logging(log_level)
+    deleted = asyncio.run(_run_inbox_cleanup(_load_settings(env_file)))
+    typer.echo(f"Inbox cleanup complete: {deleted} row(s) deleted.")
 
 
 @relay_app.command("requeue")
@@ -242,6 +265,15 @@ async def _run_cleanup(settings: OutboxSettings) -> int:
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         return await purge_published_events(session_factory, settings.retention_days)
+    finally:
+        await engine.dispose()
+
+
+async def _run_inbox_cleanup(settings: OutboxSettings) -> int:
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        return await purge_inbox_events(session_factory, settings.inbox_retention_days)
     finally:
         await engine.dispose()
 

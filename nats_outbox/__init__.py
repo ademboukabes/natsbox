@@ -17,7 +17,7 @@ from .core.inbox import InboxDeduplicator, InboxEvent
 from .core.models import Base, OutboxEvent, create_tables
 from .core.outbox import OutboxTransaction, outbox_transaction
 from .publishers.nats_publisher import NatsPublisher, PublisherUnavailableError
-from .relay.cleanup import purge_published_events
+from .relay.cleanup import purge_inbox_events, purge_published_events
 from .relay.polling import PollingRelay
 from .settings import OutboxSettings
 
@@ -35,5 +35,6 @@ __all__ = [
     "__version__",
     "create_tables",
     "outbox_transaction",
+    "purge_inbox_events",
     "purge_published_events",
 ]

@@ -37,3 +37,10 @@ def test_requeue_dry_run_reads_env_file(env_file: str) -> None:
 
     assert result.exit_code == 0, result.output
     assert "Would requeue 0 event(s)." in result.output
+
+
+def test_inbox_cleanup_reads_env_file(env_file: str) -> None:
+    result = runner.invoke(app, ["inbox", "cleanup", "--env-file", env_file])
+
+    assert result.exit_code == 0, result.output
+    assert "Inbox cleanup complete: 0 row(s) deleted." in result.output

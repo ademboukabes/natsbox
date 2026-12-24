@@ -47,6 +47,12 @@ When `is_duplicate(event_id)` is called, it attempts to `INSERT` a row into the 
 
 Since this check occurs inside your consumer's database transaction, the inbox record is only persisted if your consumer successfully completes its business logic and commits.
 
+## Purging old records
+
+`inbox_events` grows by one row per processed event. Schedule `nats-outbox inbox cleanup` against the consumer's database to delete rows older than `OUTBOX_INBOX_RETENTION_DAYS` (default 30).
+
+Once a row is deleted, a redelivery of that event is processed again. Keep the retention longer than the `max-age` of your stream, and remember that replaying a stream or requeuing old events can also bring them back.
+
 ## Why `consumer_group`?
 
 In a microservices architecture, an event like `order.created` might be consumed by multiple distinct services (e.g., a Billing Service and a Shipping Service). 
